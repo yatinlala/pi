@@ -1,54 +1,31 @@
 {
-  description = "Pi coding agent";
+  description = "Pi native AOT experiment with Bun canary";
+  inputs.nixpkgs.url = "github:nixos/nixpkgs?ref=nixos-unstable";
 
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-
-    # nixpkgs unstable no longer supports Intel macOS. Keep using the final
-    # Darwin branch that does so for pi's x86_64-darwin package.
-    nixpkgs-darwin-x64.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
-
-  };
-
-  outputs =
-    {
-      self,
-      nixpkgs,
-      nixpkgs-darwin-x64,
-    }:
+  outputs = { nixpkgs, ... }:
     let
-      systems = [
-        "aarch64-darwin"
-        "aarch64-linux"
-        "x86_64-darwin"
-        "x86_64-linux"
-      ];
-      forAllSystems = nixpkgs.lib.genAttrs systems;
-      nixpkgsFor = system: if system == "x86_64-darwin" then nixpkgs-darwin-x64 else nixpkgs;
-      packageFor =
-        system:
-        let
-          pkgs = import (nixpkgsFor system) { inherit system; };
-        in
-        pkgs.callPackage ./nix/package.nix { source = self; };
-    in
-    {
-      packages = forAllSystems (system: {
-        default = packageFor system;
-        pi = packageFor system;
-      });
-
-      apps = forAllSystems (system: {
-        default = {
-          type = "app";
-          program = "${self.packages.${system}.default}/bin/pi";
-          meta.description = "Pi coding agent";
+      system = "x86_64-linux";
+      pkgs = import nixpkgs { inherit system; };
+      bun-canary = pkgs.stdenv.mkDerivation {
+        pname = "bun-canary";
+        version = "2026-12-09";
+        src = pkgs.fetchurl {
+          url = "https://github.com/oven-sh/bun/releases/download/canary/bun-linux-x64.zip";
+          sha256 = "8624ee7fde39ae1451e757402575bedfce49d8340f28c4bb5bd6ed54ae8b1136";
         };
-        pi = self.apps.${system}.default;
-      });
-
-      overlays.default = final: _previous: {
-        pi = final.callPackage ./nix/package.nix { source = self; };
+        nativeBuildInputs = [ pkgs.unzip pkgs.autoPatchelfHook ];
+        buildInputs = [ pkgs.stdenv.cc.cc.lib ];
+        installPhase = ''
+          runHook preInstall
+          install -Dm755 bun "$out/bin/bun"
+          ln -s bun "$out/bin/bunx"
+          runHook postInstall
+        '';
+      };
+    in {
+      packages.${system}.default = bun-canary;
+      devShells.${system}.default = pkgs.mkShell {
+        packages = [ bun-canary pkgs.nodejs_24 pkgs.git ];
       };
     };
 }
