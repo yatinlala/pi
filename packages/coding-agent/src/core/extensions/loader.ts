@@ -21,6 +21,7 @@ import { readPiManifest } from "../pi-manifest.ts";
 import { createSyntheticSourceInfo, getSyntheticPathSource, isSyntheticPath } from "../source-info.ts";
 import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
+import { embeddedFactories } from "./embedded-factories.ts";
 import type {
 	EntryRenderer,
 	Extension,
@@ -592,6 +593,14 @@ function isCurrentCacheToken(cacheToken: ExtensionCacheToken | undefined): cache
 }
 
 async function loadExtensionModule(extensionPath: string, cacheToken?: ExtensionCacheToken) {
+	const extensionsDir = path.join(getAgentDir(), "extensions");
+	const relativePath = path.relative(extensionsDir, extensionPath);
+	const realRelativePath = path.relative(canonicalizePath(extensionsDir), canonicalizePath(extensionPath));
+	const embeddedFactory = embeddedFactories.get(relativePath) ?? embeddedFactories.get(realRelativePath);
+	if (embeddedFactory) {
+		return embeddedFactory;
+	}
+
 	if (isCurrentCacheToken(cacheToken)) {
 		const cachedFactory = extensionCache.get(extensionPath);
 		if (cachedFactory) {
