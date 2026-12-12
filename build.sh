@@ -2,7 +2,9 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 root=$PWD
-mkdir -p build
+full=false
+update=false
+build_args=()
 refresh_models=false
 embed_vim=false
 embed_others=false
@@ -12,6 +14,8 @@ allow_disk=(--aot-allow-code-from-disk)
 output="$root/build/pi"
 for arg in "$@"; do
   case "$arg" in
+    --update) update=true; continue ;;
+    --full) full=true; refresh_models=true ;;
     --refresh-models) refresh_models=true ;;
     --embed-vim) embed_vim=true; output="$root/build/pi-vim" ;;
     --embed-local) embed_vim=true; embed_others=true; output="$root/build/pi-extensions" ;;
@@ -19,12 +23,23 @@ for arg in "$@"; do
     --no-disk-code) allow_disk=() ;;
     *) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
   esac
+  build_args+=("$arg")
 done
+if "$update"; then
+  if [[ "$(git branch --show-current)" != bun-aot || -n "$(git status --porcelain)" ]]; then
+    printf '%s\n' '--update requires a clean bun-aot checkout.' >&2
+    exit 1
+  fi
+  command -v nix >/dev/null || { printf '%s\n' '--update requires Nix.' >&2; exit 1; }
+  git pull --no-rebase --no-edit origin stable
+  exec nix develop --command ./build.sh "${build_args[@]}"
+fi
+mkdir -p build
 if "$embed_gondolin"; then
   embed_vim=true; embed_others=true; output="$root/build/pi-extensions"
 fi
-if [[ ! -f node_modules/.pi-bun-npm-ci ]]; then
-  HUSKY=0 npm ci --no-audit --no-fund
+if "$full" || [[ ! -f node_modules/.pi-bun-npm-ci ]]; then
+  npm ci --ignore-scripts --no-audit --no-fund
   touch node_modules/.pi-bun-npm-ci
 fi
 if "$refresh_models" || ! node packages/ai/scripts/check-model-data.ts; then

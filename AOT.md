@@ -11,7 +11,18 @@ nix develop --command ./build.sh
 ```
 
 With direnv enabled, `./build.sh` is enough. Model data is reused when valid;
-pass `--refresh-models` to fetch it again. Keep `build/pi` beside its assets.
+pass `--refresh-models` to regenerate it, or `--full` to also reinstall dependencies.
+Keep `build/pi` beside its assets.
+
+To pull the official `origin/stable` branch into a clean `bun-aot` checkout
+and rebuild in place with Nix, run:
+
+```sh
+./build.sh --full --update
+```
+
+This preserves the AOT branch and stops on merge conflicts. Commit local
+changes before updating. It does not change your Pi settings or extensions.
 The binary uses Nix store libraries and is not a portable release artifact.
 
 Pi core is AOT-compiled. The build uses `--aot-allow-code-from-disk` so installed
