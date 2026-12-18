@@ -1,17 +1,17 @@
 {
-  description = "Pi native AOT experiment with Bun canary";
+  description = "Pi native AOT experiment with Bun";
   inputs.nixpkgs.url = "github:nixos/nixpkgs?ref=nixos-unstable";
 
   outputs = { nixpkgs, ... }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
-      bun-canary = pkgs.stdenv.mkDerivation {
-        pname = "bun-canary";
-        version = "2026-12-09";
+      bun = pkgs.stdenv.mkDerivation rec {
+        pname = "bun";
+        version = "1.5.0";
         src = pkgs.fetchurl {
-          url = "https://github.com/oven-sh/bun/releases/download/canary/bun-linux-x64.zip";
-          sha256 = "8624ee7fde39ae1451e757402575bedfce49d8340f28c4bb5bd6ed54ae8b1136";
+          url = "https://github.com/oven-sh/bun/releases/download/bun-v${version}/bun-linux-x64.zip";
+          sha256 = "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e";
         };
         nativeBuildInputs = [ pkgs.unzip pkgs.autoPatchelfHook ];
         buildInputs = [ pkgs.stdenv.cc.cc.lib ];
@@ -23,9 +23,9 @@
         '';
       };
     in {
-      packages.${system}.default = bun-canary;
+      packages.${system}.default = bun;
       devShells.${system}.default = pkgs.mkShell {
-        packages = [ bun-canary pkgs.nodejs_24 pkgs.git ];
+        packages = [ bun pkgs.nodejs_24 pkgs.git ];
       };
     };
 }

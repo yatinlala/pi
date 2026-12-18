@@ -85,7 +85,11 @@ embeddedFactories.set("gondolin/index.ts", gondolin);
 REGISTRY
   fi
 fi
+# Bun 1.5.0 types JSON imports from the ambient "*.json" module in
+# packages/ai/src/providers/data-json.d.ts (unknown) instead of the JSON file.
+# tsconfig.aot.json excludes that declaration; tsc does not need this.
 bun build --compile --aot "${allow_disk[@]}" \
+  --tsconfig-override "$root/tsconfig.aot.json" \
   --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json \
   ./dist/bun/cli.js ./src/utils/image-resize-worker.ts ./src/extensions/codemode/worker.ts \
   "${extra_entries[@]}" --outfile "$output"

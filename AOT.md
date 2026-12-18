@@ -1,7 +1,7 @@
 # Pi / Bun native AOT
 
 This directory is the upstream Pi checkout, with local AOT changes on the
-`bun-aot` branch. The flake provides a hash-checked Bun canary and Node.js on
+`bun-aot` branch. The flake provides a hash-checked Bun release (1.5.0) and Node.js on
 Linux x86-64. No changes to the system Pi install are needed.
 
 ```sh
