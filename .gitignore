@@ -50,3 +50,6 @@ packages/agent/docs/extensions/pi-server-artifact/index.md
 # Local Bun AOT outputs and direnv state
 /build/
 /.direnv/
+
+# The p4 test runner's recorded timings: each checkout's own (apps/roam/scripts/test.ts --record).
+apps/roam/test/timings.json
