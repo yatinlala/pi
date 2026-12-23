@@ -1,6 +1,15 @@
 This is my personal fork of Pi. I intend to keep it close to upstream. 
 
-It is AoT compiled w/ Bun, bundles my extensions directly into the binary, and implements [smooth pixel scrolling](https://github.com/kovidgoyal/kitty/issues/10936).
+It is AoT compiled w/ Bun, bundles extensions directly into the binary, and implements [smooth pixel scrolling](https://github.com/kovidgoyal/kitty/issues/10936).
+
+I've included my personal configuration in `pi-config/`. 
+
+Upon updating an extension, you are not required to rebuild. If an extension has been edited or added since last rebuild, it is loaded from disk, so `/reload` works as normal.
+
+`./build.sh` to build binary. refreshes model data, reinstalls deps, and updates bundled extensions
+`./build.sh --update` to build and rebase on upstream
+`./build.sh --link` to build and link `./pi-config/` to `~/.config/pi`
+`./build.sh --no-disk-code` to build w/o embedded extensions
 
 ---
 
