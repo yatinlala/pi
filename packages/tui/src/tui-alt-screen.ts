@@ -32,6 +32,7 @@ import {
 	type ScrollbarGeometry,
 } from "./layout.ts";
 import { getLayoutNode } from "./layout-node.ts";
+import { formatPointerShape, isOverText, RESET_POINTER_SHAPE, type TuiPointerShape } from "./pointer-shape.ts";
 import { getStyleRgb, ScrollThumbImage, type ScrollThumbPlacement } from "./scroll-thumb.ts";
 import {
 	parseSmoothScrollReply,
@@ -75,6 +76,7 @@ import {
 	getGraphemeCellRange,
 	getOsc8LinkAtColumn,
 	getWordSegmenter,
+	replaceControlCharacters,
 	sliceByColumn,
 	stripTerminalSequences,
 	truncateToWidth,
@@ -96,6 +98,8 @@ const END_SYNCHRONIZED_OUTPUT = "\x1b[?2026l";
 const OSC133_ZONE_PREFIX = /^(?:\x1b\]133;[ABC](?:\x07|\x1b\\))+/;
 const OSC133_PROMPT_START = /^\x1b\]133;A(?:\x07|\x1b\\)/;
 const PAGE_SCROLL_OVERLAP = 4;
+// Long enough that moving across a link shows no tooltip.
+const LINK_TOOLTIP_DELAY_MS = 400;
 const ALT_WHEEL_SCROLL_MULTIPLIER = 5;
 const MAX_CACHED_OFFSCREEN_KITTY_IMAGES = 16;
 const MAX_CACHED_OFFSCREEN_KITTY_TRANSMISSION_BYTES = 32 * 1024 * 1024;
@@ -310,6 +314,16 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	/** The cell whose component handled the last wheel event, so scrolling there does not move the transcript. */
 	private wheelHandledAt?: { x: number; y: number };
 	private lastPointerEvent?: KittyPointerEvent;
+	/** Whether the terminal reports motion without a held button; otherwise the pointer's position is unknown. */
+	private tracksHover = false;
+	private pointerPosition?: { x: number; y: number };
+	/** The shape the component under the pointer asked for. */
+	private componentPointer?: TuiPointerShape;
+	/** The shape last sent, undefined while the terminal chooses it. */
+	private pointerShape?: TuiPointerShape;
+	private hoveredLink?: string;
+	private linkTooltipTimer?: NodeJS.Timeout;
+	private linkTooltip?: { url: string; x: number; y: number };
 	private readonly searchMatchStyle: (text: string) => string;
 	private readonly searchCurrentMatchStyle: (text: string) => string;
 	private readonly searchNavigationButtonStyle: (text: string, hovered: boolean) => string;
@@ -456,14 +470,14 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const term = process.env.TERM?.toLowerCase() ?? "";
 		// Multiplexers can lag when every pointer movement is forwarded. Button-motion
 		// tracking preserves clicks, wheel events, selections, and scrollbar dragging.
-		const mouseSequence =
+		const multiplexed =
 			process.env.TMUX !== undefined ||
 			process.env.ZELLIJ !== undefined ||
 			process.env.STY !== undefined ||
 			term.startsWith("tmux") ||
-			term.startsWith("screen")
-				? ENABLE_BUTTON_MOTION_MOUSE
-				: ENABLE_ALL_MOTION_MOUSE;
+			term.startsWith("screen");
+		const mouseSequence = multiplexed ? ENABLE_BUTTON_MOTION_MOUSE : ENABLE_ALL_MOTION_MOUSE;
+		this.tracksHover = this.mouseEnabled && !multiplexed;
 		this.terminal.write(
 			`${ENTER_ALT_SCREEN}${DISABLE_AUTOWRAP}${this.mouseEnabled ? mouseSequence : ""}\x1b[2J\x1b[H\x1b[?25l`,
 		);
@@ -534,7 +548,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.flashes.dispose();
 		if (!this.altScreenActive) return;
 		this.terminal.write(
-			`${BEGIN_SYNCHRONIZED_OUTPUT}${this.stopSmoothScroll()}${this.deleteKittyImages()}${this.mouseEnabled ? DISABLE_MOUSE : ""}${ENABLE_AUTOWRAP}${END_SYNCHRONIZED_OUTPUT}`,
+			`${BEGIN_SYNCHRONIZED_OUTPUT}${this.releasePointer()}${this.stopSmoothScroll()}${this.deleteKittyImages()}${this.mouseEnabled ? DISABLE_MOUSE : ""}${ENABLE_AUTOWRAP}${END_SYNCHRONIZED_OUTPUT}`,
 		);
 		this.uploadedKittyImages.clear();
 	}
@@ -570,7 +584,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const prefix = super.getExitRestorePrefix();
 		if (!this.altScreenActive) return prefix;
 		// Leaving the alternate screen removes the smooth scroll region.
-		return `${END_SYNCHRONIZED_OUTPUT}${this.smoothScrollReady ? DISABLE_KITTY_MOUSE : ""}${this.mouseEnabled ? DISABLE_MOUSE : ""}${ENABLE_AUTOWRAP}${prefix}`;
+		return `${END_SYNCHRONIZED_OUTPUT}${this.pointerShape ? RESET_POINTER_SHAPE : ""}${this.smoothScrollReady ? DISABLE_KITTY_MOUSE : ""}${this.mouseEnabled ? DISABLE_MOUSE : ""}${ENABLE_AUTOWRAP}${prefix}`;
 	}
 
 	protected override getExitRestoreSuffix(): string {
@@ -832,6 +846,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private handleViewportInput(data: string): { consume?: boolean } | undefined {
 		if (data === FOCUS_OUT) {
+			this.forgetPointer();
 			const hadActiveSelection = this.selectionPressActive;
 			const hadNonEmptyActiveSelection = hadActiveSelection && this.getSelectionBounds() !== undefined;
 			this.selectionPressActive = false;
@@ -863,6 +878,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		const wheelEvent = this.parseWheelEvent(data);
 		if (wheelEvent) {
+			this.hideLinkTooltip();
 			const lines = this.wheelScroll.next(wheelEvent.direction, performance.now());
 			// SGR mouse button codes use bit 3 (value 8) for the Alt modifier.
 			const wheelDelta =
@@ -1003,6 +1019,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private applyMouseDispatchResult(event: TuiMouseEvent, result: TuiMouseDispatchResult): boolean {
+		if (event.type === "move") this.componentPointer = result.pointer;
 		const focusTarget = this.resolveMouseFocusTarget(result.focusTarget ?? result.target.component);
 		const focusChanged = result.focus === true && this.getFocusedComponent() !== focusTarget;
 		if (result.focus) this.setFocus(focusTarget);
@@ -1051,6 +1068,102 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private handleMouseEvent(raw: SgrMouseEvent): void {
+		this.pointerPosition = { x: raw.x, y: raw.y };
+		// Only a move asks the component again; its shape stays through a click.
+		if ((raw.button & 32) !== 0) this.componentPointer = undefined;
+		this.routeMouseEvent(raw);
+		this.updatePointer();
+	}
+
+	/** Show what a click or drag would do here by the pointer's shape, and a link's target after a moment. */
+	private updatePointer(): void {
+		const position = this.pointerPosition;
+		if (!this.tracksHover || !position || this.stopped) return;
+		const link =
+			this.scrollbarDrag || this.selectionPressActive
+				? undefined
+				: getOsc8LinkAtColumn(this.previousScreen[position.y] ?? "", position.x);
+		const shape = link ? "pointer" : this.getPointerShape(position.x, position.y);
+		if (shape !== this.pointerShape) {
+			this.pointerShape = shape;
+			this.terminal.write(formatPointerShape(shape));
+		}
+		if (link === this.hoveredLink) return;
+		this.hideLinkTooltip();
+		this.hoveredLink = link;
+		if (!link) return;
+		this.linkTooltipTimer = setTimeout(() => {
+			if (!this.pointerPosition) return;
+			this.linkTooltip = { url: link, ...this.pointerPosition };
+			this.requestViewRender();
+		}, LINK_TOOLTIP_DELAY_MS);
+		this.linkTooltipTimer.unref();
+	}
+
+	private getPointerShape(x: number, y: number): TuiPointerShape {
+		if (this.scrollbarDrag) return "grabbing";
+		if (this.selectionPressActive) return "text";
+		const scrollbar = this.getScrollbarTargetAt(x, y);
+		if (scrollbar) {
+			const { thumbTop, thumbHeight } = scrollbar.geometry;
+			return y >= thumbTop && y < thumbTop + thumbHeight ? "grab" : "pointer";
+		}
+		if (this.componentPointer) return this.componentPointer;
+		if (this.getSearchNavigationDirectionAt(x, y) !== undefined) return "pointer";
+		const indicator = this.scrollToEndIndicatorRect;
+		if (
+			indicator &&
+			!this.hasOverlay() &&
+			y === indicator.row &&
+			x >= indicator.column &&
+			x < indicator.column + indicator.width
+		) {
+			return "pointer";
+		}
+		const line = this.previousScreen[y] ?? "";
+		return !isImageLine(line) && isOverText(line, x) ? "text" : "default";
+	}
+
+	private hideLinkTooltip(): void {
+		clearTimeout(this.linkTooltipTimer);
+		this.linkTooltipTimer = undefined;
+		if (!this.linkTooltip) return;
+		this.linkTooltip = undefined;
+		this.requestViewRender();
+	}
+
+	/** The pointer left, or its position is no longer known. */
+	private forgetPointer(): void {
+		this.pointerPosition = undefined;
+		this.componentPointer = undefined;
+		this.hoveredLink = undefined;
+		this.hideLinkTooltip();
+	}
+
+	/** Return the sequence that gives the pointer back to the terminal. */
+	private releasePointer(): string {
+		this.forgetPointer();
+		if (!this.pointerShape) return "";
+		this.pointerShape = undefined;
+		return RESET_POINTER_SHAPE;
+	}
+
+	/** Draw the hovered link's target next to the pointer, clear of the scrollbar in the last column. */
+	private compositeLinkTooltip(screen: string[], width: number, height: number): string[] {
+		const tooltip = this.linkTooltip;
+		if (!tooltip) return screen;
+		const row = tooltip.y + 1 < height ? tooltip.y + 1 : tooltip.y - 1;
+		if (row < 0 || isImageLine(screen[row] ?? "")) return screen;
+		const url = truncateToWidth(replaceControlCharacters(tooltip.url), width - 3, "…");
+		const label = ` ${url} `;
+		const labelWidth = visibleWidth(label);
+		const column = Math.max(0, Math.min(tooltip.x, width - 1 - labelWidth));
+		const result = [...screen];
+		result[row] = compositeTuiLine(result[row] ?? "", `\x1b[7m${label}\x1b[27m`, column, labelWidth, width);
+		return result;
+	}
+
+	private routeMouseEvent(raw: SgrMouseEvent): void {
 		const isMotion = (raw.button & 32) !== 0;
 		const type: TuiMouseEvent["type"] = raw.release
 			? "release"
@@ -1174,6 +1287,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				});
 				return;
 			}
+			case "leave":
+				this.forgetPointer();
+				this.stopScrollbarHover();
+				return;
 			case "ignored":
 				return;
 		}
@@ -1185,6 +1302,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			this.wheelDispatchCarry = 0;
 		}
 		if (event.delta === 0) return;
+		this.hideLinkTooltip();
 		// Without a known cell size the region is not active either, and only the ratio of pixels to rows matters.
 		const cellHeight = this.smoothScrollSupport.cellHeight ?? getCellDimensions().heightPx;
 		const pixels = this.getScrollPixels(event, cellHeight);
@@ -2104,6 +2222,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 
 		const cursorPos = this.extractCursorPosition(screen, height);
+		screen = this.compositeLinkTooltip(screen, width, height);
 		screen = this.applyLineResets(screen).map((line) => {
 			if (isImageLine(line) || visibleWidth(line) <= width) return line;
 			return sliceByColumn(line, 0, width, true);
@@ -2210,5 +2329,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.previousScreenWidth = width;
 		this.previousScreenHeight = height;
 		this.currentLayout = nextLayout;
+		// Scrolling and new output change what is under a resting pointer.
+		this.updatePointer();
 	}
 }

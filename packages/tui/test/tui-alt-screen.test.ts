@@ -2162,9 +2162,11 @@ describe("TuiAltScreen", () => {
 		tui.start();
 		await terminal.waitForRender();
 		const renderedBeforeMotion = renderCount;
+		// The first motion sets the pointer's shape, without a render.
+		terminal.sendInput("\x1b[<35;1;1M");
 		const writesBeforeMotion = terminal.events.filter((event) => event.type === "write").length;
 
-		terminal.sendInput("\x1b[<35;1;1M");
+		terminal.sendInput("\x1b[<35;2;1M");
 		await terminal.waitForRender();
 		assert.strictEqual(renderCount, renderedBeforeMotion);
 		assert.strictEqual(terminal.events.filter((event) => event.type === "write").length, writesBeforeMotion);

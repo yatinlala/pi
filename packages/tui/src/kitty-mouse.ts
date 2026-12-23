@@ -37,8 +37,8 @@ export interface KittyScrollEvent {
 	gestureStart: boolean;
 }
 
-/** `ignored` is a valid report pi has no use for: the pointer entering or leaving, extra buttons, future types. */
-export type KittyMouseEvent = KittyPointerEvent | KittyScrollEvent | { kind: "ignored" };
+/** `leave` is the pointer leaving the window. `ignored` is a valid report pi has no use for. */
+export type KittyMouseEvent = KittyPointerEvent | KittyScrollEvent | { kind: "leave" } | { kind: "ignored" };
 
 /** Whether the terminal supports the mode, or undefined when `data` is not the reply to {@link KITTY_MOUSE_QUERY}. */
 export function parseKittyMouseModeReport(data: string): boolean | undefined {
@@ -93,6 +93,8 @@ export function parseKittyMouseEvent(data: string): KittyMouseEvent | undefined 
 				gestureStart: magnitude(params[12]) === 1,
 			};
 		}
+		case 6:
+			return { kind: "leave" };
 		default:
 			return { kind: "ignored" };
 	}

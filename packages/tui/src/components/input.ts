@@ -238,6 +238,7 @@ export class Input implements Component, Focusable {
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (event.type === "move" && event.y === 0) return { handled: true, pointer: "text" };
 		if (event.type !== "press" || event.button !== "left" || event.y !== 0) return undefined;
 		const visibleColumn = Math.max(0, event.x - 2);
 		const targetColumn = this.renderedStartColumn + visibleColumn;

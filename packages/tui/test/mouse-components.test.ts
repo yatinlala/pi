@@ -137,7 +137,7 @@ describe("mouse-aware components", () => {
 	});
 
 	for (const row of [0, 4]) {
-		it(`ignores hover and clicks visible select-list row ${row} after scrolling`, () => {
+		it(`keeps the selection on hover and clicks visible select-list row ${row} after scrolling`, () => {
 			const list = new SelectList(
 				Array.from({ length: 12 }, (_, i) => ({ value: `item-${i}`, label: `Item ${i}` })),
 				5,
@@ -157,7 +157,10 @@ describe("mouse-aware components", () => {
 			assert.match(before[row], new RegExp(`Item ${4 + row}$`));
 
 			for (const y of [0, 1, 2, 3, 4, row]) {
-				assert.strictEqual(list.handleMouse({ ...mouse("move", 1, y), button: "none" }), undefined);
+				assert.deepStrictEqual(list.handleMouse({ ...mouse("move", 1, y), button: "none" }), {
+					handled: true,
+					pointer: "pointer",
+				});
 				assert.deepStrictEqual(list.render(80), before);
 			}
 			assert.strictEqual(list.getSelectedItem()?.value, "item-6");
@@ -171,7 +174,7 @@ describe("mouse-aware components", () => {
 			assert.deepStrictEqual(changes, ["item-6", `item-${4 + row}`]);
 		});
 
-		it(`ignores hover and clicks visible settings row ${row} after scrolling`, () => {
+		it(`keeps the selection on hover and clicks visible settings row ${row} after scrolling`, () => {
 			const changes: Array<{ id: string; value: string }> = [];
 			const list = new SettingsList(
 				Array.from({ length: 12 }, (_, i) => ({
@@ -194,7 +197,10 @@ describe("mouse-aware components", () => {
 			assert.match(before[row + 2], new RegExp(`Item ${4 + row} `));
 
 			for (const y of [0, 1, 2, 3, 4, row]) {
-				assert.strictEqual(list.handleMouse({ ...mouse("move", 1, y + 2), button: "none" }), undefined);
+				assert.deepStrictEqual(list.handleMouse({ ...mouse("move", 1, y + 2), button: "none" }), {
+					handled: true,
+					pointer: "pointer",
+				});
 				assert.deepStrictEqual(list.render(80), before);
 			}
 			assert.deepStrictEqual(changes, []);

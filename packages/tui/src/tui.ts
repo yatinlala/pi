@@ -4,6 +4,7 @@
 
 import { performance } from "node:perf_hooks";
 import { isKeyRelease, matchesKey } from "./keys.ts";
+import type { TuiPointerShape } from "./pointer-shape.ts";
 import type { Terminal } from "./terminal.ts";
 import {
 	parseOscColorResponse,
@@ -63,6 +64,8 @@ export interface TuiMouseEventResult {
 	handled?: boolean;
 	/** Route subsequent drag/release events to this component. Implies handled. */
 	capture?: boolean;
+	/** Shape of the mouse pointer here, for `move` events. By default it follows the text and links on the screen. */
+	pointer?: TuiPointerShape;
 	/** Give keyboard focus to this component. Implies handled. */
 	focus?: boolean;
 	/**

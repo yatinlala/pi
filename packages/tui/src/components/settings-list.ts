@@ -180,13 +180,13 @@ export class SettingsList implements Component {
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
 		if (this.submenuComponent) {
 			const result = this.submenuComponent.handleMouse?.(event);
-			return result ? { ...result, focus: true } : undefined;
+			return result ? { ...result, focus: event.type !== "move" } : undefined;
 		}
 
 		if (this.searchEnabled && this.searchInput) {
 			if (event.y === 0) {
 				const result = this.searchInput.handleMouse?.(event);
-				return result ? { ...result, focus: true } : undefined;
+				return result ? { ...result, focus: event.type !== "move" } : undefined;
 			}
 			if (event.y === 1) return undefined;
 		}
@@ -199,13 +199,13 @@ export class SettingsList implements Component {
 			this.selectedIndex = Math.max(0, Math.min(displayItems.length - 1, this.selectedIndex + delta));
 			return { handled: true, render: this.selectedIndex !== previousIndex };
 		}
-		// Hover must not change selection: the visible range is centered on it.
-		if (event.button !== "left" || (event.type !== "press" && event.type !== "click")) return undefined;
-
 		const rowOffset = this.searchEnabled ? 2 : 0;
 		const { startIndex, endIndex } = this.getVisibleRange(displayItems);
 		const itemIndex = startIndex + event.y - rowOffset;
 		if (itemIndex < startIndex || itemIndex >= endIndex) return undefined;
+		// Hover must not change selection: the visible range is centered on it.
+		if (event.type === "move") return { handled: true, pointer: "pointer" };
+		if (event.button !== "left" || (event.type !== "press" && event.type !== "click")) return undefined;
 		if (event.type === "press") {
 			this.mousePressedIndex = itemIndex;
 			this.selectedIndex = itemIndex;

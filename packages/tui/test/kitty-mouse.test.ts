@@ -15,6 +15,7 @@ describe("parseKittyMouseEvent", () => {
 			["1:1190951060;4;1;35;10;4;1;0:1000;3;1", { kind: "press", x: 3, y: 0, pixelY: 10, sgrButton: 2 }],
 			["3:1190969575;8;1;75;10;0;1;0:1000", { kind: "motion", x: 7, y: 0, pixelY: 10, sgrButton: 35 }],
 			["5:1190514446;1;1;0;0;0;1;0:0", { kind: "ignored" }],
+			["6:1190514447;1;1;0;0;0;1;0:0", { kind: "leave" }],
 		] as const;
 		for (const [params, expected] of cases) assert.deepStrictEqual(parse(params), expected, params);
 	});

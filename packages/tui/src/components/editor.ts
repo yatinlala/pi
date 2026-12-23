@@ -704,9 +704,12 @@ export class Editor implements Component, Focusable {
 				width: contentWidth,
 				height: this.renderedAutocompleteHeight,
 			});
-			return result ? { ...result, focus: true } : undefined;
+			return result ? { ...result, focus: event.type !== "move" } : undefined;
 		}
 
+		if (event.type === "move" && event.y > 0 && event.y <= this.renderedVisibleLineCount) {
+			return { handled: true, pointer: "text" };
+		}
 		// Leave press/drag/release unhandled so the renderer's screen-level text
 		// selection can run over the editor rows (drag to select, release to copy).
 		// The renderer synthesizes a click when press and release land on the same

@@ -116,11 +116,12 @@ export class SelectList implements Component {
 			if (this.selectedIndex !== previousIndex) this.notifySelectionChange();
 			return { handled: true, render: this.selectedIndex !== previousIndex };
 		}
-		// Hover must not change selection: the visible range is centered on it.
-		if (event.button !== "left" || (event.type !== "press" && event.type !== "click")) return undefined;
 		const { startIndex, endIndex } = this.getVisibleRange();
 		const itemIndex = startIndex + event.y;
 		if (itemIndex < startIndex || itemIndex >= endIndex) return undefined;
+		// Hover must not change selection: the visible range is centered on it.
+		if (event.type === "move") return { handled: true, pointer: "pointer" };
+		if (event.button !== "left" || (event.type !== "press" && event.type !== "click")) return undefined;
 
 		if (event.type === "press") {
 			this.mousePressedIndex = itemIndex;
