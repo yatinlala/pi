@@ -559,9 +559,14 @@ except DDGSException as error:
 			const activeVm = await ensureVm(ctx);
 			if (action === "update") {
 				if (storage) await recordPackages(activeVm, storage.disk);
-				ctx.ui.notify("Updating the shared package disk.", "info");
+				ctx.ui.notify("Updating the shared package disk. This VM restarts when it is ready.", "info");
 				await updateSharedDisk();
-				ctx.ui.notify("Shared package disk updated. VMs use it from their next start, or /vm reset.", "info");
+				// Duplicates can only be removed once this VM uses the new disk.
+				await stopVm();
+				const updatedVm = await ensureVm(ctx);
+				const result = await updatedVm.exec(["/bin/bash", "-lc", "nix store optimise"]);
+				if (result.exitCode !== 0) throw new Error(`Shared disk updated, but removing duplicates failed: ${result.stderr}`);
+				ctx.ui.notify("Shared package disk updated. Other VMs use it from their next start.", "info");
 				return;
 			}
 			if (action === "shell") {

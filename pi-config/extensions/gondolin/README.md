@@ -26,7 +26,8 @@ to load extension changes. Pi's normal session/resume behavior is unchanged.
   `$XDG_CACHE_HOME/pi-gondolin/projects` (default `~/.cache/pi-gondolin`). A
   canonical project path selects a pool; overlapping sessions use separate disks.
   Stop Pi before removing unused disks. The host Nix store is never mounted.
-- `/vm update` adds packages that projects fetched to the shared package disk.
+- `/vm update` adds packages that projects fetched to the shared package disk,
+  restarts this VM and removes its duplicate packages.
 
 ## Shared packages
 
@@ -38,12 +39,13 @@ experimental `local-overlay-store` tracks which layer has each package.
 When a VM stops, the names of its own packages are saved next to its disk.
 `/vm update` boots a VM without project files on a copy of the shared disk,
 downloads those packages from cache.nixos.org with signature checks, then renames
-the copy into place. Running VMs keep the old disk until they restart. Local
-builds and flake sources stay on the project disk.
+the copy into place. Other running VMs keep the old disk until they restart.
+Packages that cache.nixos.org does not have stay on the project disk.
 
-After an update, run `nix store optimise` in an existing project to drop packages
-the shared disk now has. Never remove packages from the shared disk: project
-disks refer to them. To start over, stop Pi and delete all of `pi-gondolin`.
+The update then runs `nix store optimise` in the current project to remove
+packages that the shared disk now has. Run it in other projects to do the same.
+Never remove packages from the shared disk: project disks refer to them. To start
+over, stop Pi and delete all of `pi-gondolin`.
 
 Guest commands and file RPCs run as `pi` with the workspace owner's UID and
 passwordless guest sudo (`sudo apk add …`). This is for compatibility, not
