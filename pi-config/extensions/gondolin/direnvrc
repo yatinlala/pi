@@ -1,0 +1,5 @@
+source /etc/pi/nix-direnv
+nix_direnv_disallow_fallback
+direnv_layout_dir() {
+    printf '%s\n' "$XDG_CACHE_HOME/direnv/layouts$PWD"
+}

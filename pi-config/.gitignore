@@ -1,0 +1,10 @@
+# Private or machine-local state that belongs in the Pi config directory itself, never here.
+auth.json
+mcp-auth.json
+models-store.json
+trust.json
+sessions/
+bin/
+
+# Kept locally, not published.
+skills/

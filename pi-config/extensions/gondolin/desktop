@@ -1,0 +1,96 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+runtime=${XDG_RUNTIME_DIR:?}
+session=$runtime/desktop.env
+log=$runtime/desktop.log
+
+case ${1:---help} in
+    -h|--help)
+        cat <<HELP
+Guest Hyprland on a virtual monitor (no host display or input).
+  desktop start [--width 1280] [--height 800] [--scale 1]
+  desktop status | stop
+  desktop screenshot FILE.png
+  desktop move X Y | click X Y [left|middle|right]   (logical coordinates)
+  desktop scroll VERTICAL [HORIZONTAL]
+  desktop type 'text' | key Return                    (wtype key names)
+Launch apps normally after start. Use hyprctl clients / layers / monitors -j.
+Log: $log
+HELP
+        exit ;;
+    publish)
+        # Hyprland calls this once its sockets and session bus are available.
+        for name in WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; do
+            printf 'export %s=%q\n' "$name" "${!name}"
+        done > "$session.tmp"
+        mv "$session.tmp" "$session"
+        exit ;;
+esac
+if [[ -f $session ]]; then source "$session"; fi
+running() { [[ -f $session && -S $runtime/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock ]] && hyprctl version >/dev/null; }
+if [[ $1 == start ]]; then
+    shift
+    width=1280 height=800 scale=1
+    while (($#)); do
+        case $1 in
+            --width) width=$2 ;;
+            --height) height=$2 ;;
+            --scale) scale=$2 ;;
+            *) echo "Unknown option: $1" >&2; exit 2 ;;
+        esac
+        shift 2
+    done
+    [[ $width =~ ^[1-9][0-9]*$ && $height =~ ^[1-9][0-9]*$ && $scale =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo 'Invalid monitor geometry' >&2; exit 2; }
+    if running; then echo 'Desktop already running; stop it first' >&2; exit 1; fi
+    rm -f "$session"
+    unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
+    if [[ ! -S /run/udev/control ]]; then sudo udevd --daemon; fi
+    sudo modprobe -a virtio_gpu evdev virtio_input
+    sudo udevadm trigger --subsystem-match=drm --subsystem-match=input
+    sudo udevadm settle
+    sudo chown pi /dev/dri/card0 /dev/dri/renderD128
+    cat > "$runtime/hyprland.conf" <<CONFIG
+monitor=,${width}x${height}@60,0x0,$scale
+misc:disable_hyprland_logo = true
+misc:disable_splash_rendering = true
+misc:disable_hyprland_qtutils_check = true
+animations:enabled = false
+decoration:blur:enabled = false
+decoration:shadow:enabled = false
+general:gaps_in = 0
+general:gaps_out = 0
+general:border_size = 0
+exec-once = /usr/local/bin/desktop publish
+CONFIG
+    SEATD_VTBOUND=0 setsid seatd-launch -- dbus-run-session Hyprland -c "$runtime/hyprland.conf" </dev/null >"$log" 2>&1 &
+    pid=$!
+    for i in {1..200}; do
+        if [[ -s $session ]]; then
+            source "$session"
+            hyprctl -j monitors | jq -e --argjson w "$width" --argjson h "$height" --argjson s "$scale" '.[0] | {name,width,height,scale} | select(.width==$w and .height==$h and .scale==$s)' && exit 0
+            hyprctl monitors >&2
+            hyprctl dispatch exit
+            rm "$session"
+            exit 1
+        fi
+        kill -0 "$pid" 2>/dev/null || break
+        sleep .05
+    done
+    if kill -0 "$pid" 2>/dev/null; then kill -- "-$pid"; fi
+    tail -40 "$log" >&2
+    exit 1
+fi
+if ! running; then echo 'Desktop stopped; run desktop start' >&2; exit 1; fi
+case $1 in
+    status) hyprctl monitors ;;
+    stop) hyprctl dispatch exit; rm "$session" ;;
+    screenshot) grim "$2" ;;
+    move|click)
+        hyprctl dispatch movecursor "$2" "$3"
+        if [[ $1 == click ]]; then wlrctl pointer click "${4:-left}"; fi ;;
+    scroll) wlrctl pointer scroll "$2" "${3:-0}" ;;
+    type) wtype -s 100 -d 10 -- "$2" ;;
+    key) wtype -s 100 -k "$2" ;;
+    *) echo 'See desktop --help' >&2; exit 2 ;;
+esac

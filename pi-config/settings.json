@@ -1,0 +1,18 @@
+{
+  "lastChangelogVersion": "1.11.0",
+  "defaultProvider": "openai-codex",
+  "defaultModel": "gpt-6.2-sol",
+  "defaultThinkingLevel": "low",
+  "enableInstallTelemetry": false,
+  "theme": "gruvbox",
+  "enabledModels": [
+    "openai-codex/gpt-6.2-sol",
+    "openai-codex/gpt-6.3-astra"
+  ],
+  "hideThinkingBlock": true,
+  "extensions": [
+    "-builtin:llama.cpp"
+  ],
+  "radiusIntroShown": true,
+  "fullscreenSmoothScroll": true
+}

@@ -1,0 +1,20 @@
+{
+  "tui.select.up": [
+    "up",
+    "ctrl+p"
+  ],
+  "tui.select.down": [
+    "down",
+    "ctrl+n"
+  ],
+  "tui.altScreen.previousPrompt": ["ctrl+p", "ctrl+shift+up", "ctrl+up"],
+  "tui.altScreen.nextPrompt": ["ctrl+n", "ctrl+shift+down", "ctrl+down"],
+  "app.model.cycleForward": "alt+p",
+  "app.model.cycleBackward": [],
+  "app.session.toggleNamedFilter": "ctrl+shift+n",
+  "app.interrupt": "ctrl+q",
+  "app.model.select": [
+    "ctrl+l",
+    "alt+m"
+  ]
+}

@@ -1,0 +1,19 @@
+# Only the guest user's login shells activate project code. direnv reports
+# blocked files on stderr; leave the shell usable for inspection and approval.
+if [[ $- == *i* ]]; then
+    eval "$(direnv hook bash)"
+else
+    eval "$(direnv export bash)"
+fi
+
+# Refresh this shell too, so `desktop start && app` works like a new shell.
+desktop() {
+    command desktop "$@" || return
+    case ${1-} in
+        start) source "$XDG_RUNTIME_DIR/desktop.env" ;;
+        stop) unset HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE ;;
+    esac
+}
+if [[ -f $XDG_RUNTIME_DIR/desktop.env ]]; then
+    source "$XDG_RUNTIME_DIR/desktop.env"
+fi
