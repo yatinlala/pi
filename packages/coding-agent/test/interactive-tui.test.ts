@@ -143,6 +143,7 @@ describe("createInteractiveTui", () => {
 						getFullscreenCopyOnSelect: () => boolean;
 						getFullscreenWheelScrollLines: () => WheelScrollLines;
 						getFullscreenSmoothScroll: () => boolean;
+						getFullscreenSmoothScrollSpeed: () => number;
 					};
 				};
 			};
@@ -160,6 +161,7 @@ describe("createInteractiveTui", () => {
 						getFullscreenCopyOnSelect: () => true,
 						getFullscreenWheelScrollLines: () => "auto",
 						getFullscreenSmoothScroll: () => false,
+						getFullscreenSmoothScrollSpeed: () => 1,
 					},
 				},
 			},

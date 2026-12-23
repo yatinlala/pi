@@ -359,6 +359,21 @@ describe("smooth scrolling", () => {
 		tui.stop();
 	});
 
+	it("scales touchpad distances, but not wheel clicks, by the configured speed", async () => {
+		const { terminal, tui, send, assertDisplay } = await setup({ tui: { smoothScrollSpeed: 1.5 } });
+		// Halves of a pixel add up over events.
+		await send(scroll(-7), scroll(-7));
+		assert.strictEqual(terminal.region!.position, 54 * CELL_HEIGHT - 21);
+		assertDisplay();
+		tui.setSmoothScrollSpeed(1);
+		await send(scroll(-7));
+		assert.strictEqual(terminal.region!.position, 54 * CELL_HEIGHT - 28);
+		tui.setSmoothScrollSpeed(3);
+		await send("\x1b[>4:1190524086;3;2;20;30;0;1;0:0;0;120:1;1:5000;0;0;0M");
+		assert.strictEqual(terminal.region!.position, 49 * CELL_HEIGHT - 28);
+		tui.stop();
+	});
+
 	it("moves wheel clicks by the terminal's lines per click", async () => {
 		const { tui, view, send } = await setup();
 		await send("\x1b[>4:1190524086;3;2;20;30;0;1;0:0;0;120:1;1:5000;0;0;0M");

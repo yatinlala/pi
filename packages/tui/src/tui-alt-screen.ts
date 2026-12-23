@@ -217,6 +217,8 @@ export interface TuiAltScreenOptions {
 	 * smooth scrolling (OSC 2254) and detailed mouse (mode 5523) protocols (default: false). Needs `mouse`.
 	 */
 	smoothScroll?: boolean;
+	/** Factor for touchpad distances while scrolling by pixels, on top of the terminal's own multiplier (default: 1). */
+	smoothScrollSpeed?: number;
 	/** Capture mouse events for viewport scrolling and application-owned text selection. */
 	mouse?: boolean;
 	/** Style a non-current transcript search match. */
@@ -299,6 +301,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private readonly wheelScroll: WheelScrollAccelerator;
 	private readonly mouseEnabled: boolean;
 	private smoothScroll: boolean;
+	private smoothScrollSpeed: number;
 	private readonly smoothScrollSupport: SmoothScrollSupport = {
 		regions: false,
 		mouse: false,
@@ -352,6 +355,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.wheelScroll = new WheelScrollAccelerator(options.wheelScrollLines ?? 1);
 		this.mouseEnabled = options.mouse ?? true;
 		this.smoothScroll = options.smoothScroll ?? false;
+		this.smoothScrollSpeed = options.smoothScrollSpeed ?? 1;
 		this.searchMatchStyle = options.searchMatchStyle ?? ((text) => `\x1b[4m${text}\x1b[24m`);
 		this.searchCurrentMatchStyle = options.searchCurrentMatchStyle ?? ((text) => `\x1b[1;7m${text}\x1b[22;27m`);
 		this.searchNavigationButtonStyle = options.searchNavigationButtonStyle ?? ((text) => text);
@@ -389,6 +393,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		scrollView.clearRowOffset();
 		scrollView.setScrollbarColumnReserved(false);
 		this.requestRender();
+	}
+
+	setSmoothScrollSpeed(speed: number): void {
+		this.smoothScrollSpeed = speed;
 	}
 
 	getCopyOnSelect(): boolean {
@@ -1347,7 +1355,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private getScrollPixels(event: KittyScrollEvent, cellHeight: number): number {
 		const alt = (event.sgrModifiers & 8) !== 0 ? ALT_WHEEL_SCROLL_MULTIPLIER : 1;
 		const scaled = event.delta * (event.multiplier ?? 1) * alt;
-		if (event.unit === "pixel") return scaled;
+		if (event.unit === "pixel") return scaled * this.smoothScrollSpeed;
 		// Fractions of a click arrive too fast to tell a fast spin from a slow one.
 		const accelerates = Math.abs(event.delta) >= 1;
 		const lines = accelerates ? this.wheelScroll.next(event.delta < 0 ? -1 : 1, performance.now()) : 1;

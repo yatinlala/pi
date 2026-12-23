@@ -606,6 +606,9 @@ describe("SettingsManager", () => {
 		expect(savedSettings.fullscreenScrollbar).toBe("hidden");
 		expect(savedSettings.fullscreenCopyOnSelect).toBe(false);
 		expect(savedSettings.fullscreenSmoothScroll).toBe(true);
+		manager.setFullscreenSmoothScrollSpeed(50);
+		expect(manager.getFullscreenSmoothScrollSpeed()).toBe(10);
+		await manager.flush();
 
 		writeFileSync(
 			join(agentDir, "settings.json"),
@@ -615,6 +618,7 @@ describe("SettingsManager", () => {
 		expect(reloadedManager.getFullscreenExitOutput()).toBe("transcript");
 		expect(reloadedManager.getFullscreenScrollbar()).toBe("auto");
 		expect(reloadedManager.getFullscreenCopyOnSelect()).toBe(true);
+		expect(reloadedManager.getFullscreenSmoothScrollSpeed()).toBe(1.5);
 	});
 
 	// #9758: wheel scrolling defaults to auto, persists line counts, and ignores invalid values.

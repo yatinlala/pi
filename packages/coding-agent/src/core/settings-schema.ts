@@ -479,6 +479,13 @@ export const SettingsSchema = Type.Object(
 				default: SETTINGS_DEFAULTS.fullscreenSmoothScroll,
 			}),
 		),
+		fullscreenSmoothScrollSpeed: Type.Optional(
+			Type.Number({
+				description:
+					"Factor for touchpad distances with fullscreenSmoothScroll, on top of the terminal's own multiplier; clamped from 0.1 to 10.",
+				default: SETTINGS_DEFAULTS.fullscreenSmoothScrollSpeed,
+			}),
+		),
 		queueMode: Type.Optional(
 			Type.Union([Type.Literal("all"), Type.Literal("one-at-a-time")], {
 				description: "Legacy setting migrated to steeringMode.",

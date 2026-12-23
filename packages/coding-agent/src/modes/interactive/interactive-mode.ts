@@ -782,6 +782,7 @@ export class InteractiveMode {
 			fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
 			fullscreenSmoothScroll: this.settingsManager.getFullscreenSmoothScroll(),
+			fullscreenSmoothScrollSpeed: this.settingsManager.getFullscreenSmoothScrollSpeed(),
 		});
 		this.ui = createInteractiveTuiReference(() => this.renderer);
 		this.ui.setClearOnShrink(this.settingsManager.getClearOnShrink());
@@ -1086,6 +1087,7 @@ export class InteractiveMode {
 			fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
 			fullscreenSmoothScroll: this.settingsManager.getFullscreenSmoothScroll(),
+			fullscreenSmoothScrollSpeed: this.settingsManager.getFullscreenSmoothScrollSpeed(),
 		});
 		nextUi.setClearOnShrink(clearOnShrink);
 		nextUi.onDebug = onDebug;
@@ -2300,6 +2302,7 @@ export class InteractiveMode {
 			this.renderer.setCopyOnSelect(this.settingsManager.getFullscreenCopyOnSelect());
 			this.renderer.setWheelScrollLines(this.settingsManager.getFullscreenWheelScrollLines());
 			this.renderer.setSmoothScroll(this.settingsManager.getFullscreenSmoothScroll());
+			this.renderer.setSmoothScrollSpeed(this.settingsManager.getFullscreenSmoothScrollSpeed());
 		}
 		this.footer.setSession(this.session);
 		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
@@ -5329,6 +5332,7 @@ export class InteractiveMode {
 					fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 					fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
 					fullscreenSmoothScroll: this.settingsManager.getFullscreenSmoothScroll(),
+					fullscreenSmoothScrollSpeed: this.settingsManager.getFullscreenSmoothScrollSpeed(),
 					warnings: this.settingsManager.getWarnings(),
 					notices: this.settingsManager.getNotices(),
 				},
@@ -5509,6 +5513,10 @@ export class InteractiveMode {
 					onFullscreenSmoothScrollChange: (enabled) => {
 						this.settingsManager.setFullscreenSmoothScroll(enabled);
 						if (this.renderer instanceof TuiAltScreen) this.renderer.setSmoothScroll(enabled);
+					},
+					onFullscreenSmoothScrollSpeedChange: (speed) => {
+						this.settingsManager.setFullscreenSmoothScrollSpeed(speed);
+						if (this.renderer instanceof TuiAltScreen) this.renderer.setSmoothScrollSpeed(speed);
 					},
 					onWarningsChange: (warnings) => {
 						this.settingsManager.setWarnings(warnings);
