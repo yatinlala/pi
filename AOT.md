@@ -11,10 +11,10 @@ nix develop --command ./build.sh
 ```
 
 With direnv enabled, `./build.sh` is enough. It reinstalls npm dependencies,
-refreshes model data, and embeds local extensions. Keep `build/pi-extensions`
-beside its assets. An existing symlink to `build/pi` still points to the old binary.
+refreshes model data, and embeds the extensions in `pi-config/`. Keep
+`build/pi-extensions` beside its assets.
 
-To pull the official `origin/stable` branch into a clean `bun-aot` checkout
+To pull the official `upstream/stable` branch into a clean `bun-aot` checkout
 and rebuild in place with Nix, run:
 
 ```sh
@@ -22,32 +22,37 @@ and rebuild in place with Nix, run:
 ```
 
 This preserves the AOT branch and stops on merge conflicts. Commit local
-changes before updating. It does not change your Pi settings or extensions.
+changes before updating; only `pi-config/settings.json`, which Pi writes itself,
+may differ.
 The binary uses Nix store libraries and is not a portable release artifact.
 
-Pi core is AOT-compiled. The build uses `--aot-allow-code-from-disk` so installed
-extensions not embedded in the binary can still load. Pass `--no-disk-code`
-to disable loading code from disk.
+Pi core is AOT-compiled. The build uses `--aot-allow-code-from-disk` so new and
+edited extensions can still load. Pass `--no-disk-code` to disable loading code
+from disk.
 
-For a published fork, use `origin` for your fork and `upstream` for Pi's
-repository. Pull your fork's branch normally and merge upstream releases into
-it deliberately. Until then, this is a local branch with the original upstream
-remote unchanged.
+Remotes: `origin` is this fork, `upstream` is Pi's own repository. `--update`
+merges `upstream/stable`.
 
-## Embedded local extensions
+## Config and extensions
 
-This discovers and embeds extensions in `$PI_CODING_AGENT_DIR/extensions`
-(default: `~/.config/pi/extensions`): top-level TypeScript and JavaScript files,
-and subdirectories with `pi.extensions` in `package.json` or an
-`index.ts` or `index.js` entry point. Pi still needs the original extension
-paths for runtime discovery. Set `PI_VIM_EXTENSION` to override the Vim source
-path at build time. The Gondolin vendored VFS
-modules are explicit entry points because its runtime loader rewrites require
-paths. Keep Gondolin's normal VM assets installed. The llama broker remains
-an external Node child process; keep `build/llama-broker/` beside the binary.
-The build patches only staged copies, not your installed extension sources.
+`pi-config/` holds the extensions, theme, settings, keybindings and prompt
+additions. `pi-config/link.sh` links each of them into `$PI_CODING_AGENT_DIR`
+(default: `~/.config/pi`). Logins, sessions and other local state stay there as
+real files, outside this repository. `pi-config/skills/` is linked but ignored
+by git.
 
-In an earlier four-extension build with `--no-disk-code` and throwing
-discovery placeholders, RPC startup succeeded, the llama command registered, and
-Gondolin booted and ran `cat /etc/os-release` in Alpine. A live llama model
-request and host-bash tool execution were not tested.
+In a fresh checkout, first install the Gondolin extension's dependencies and
+guest image; see `pi-config/extensions/gondolin/README.md`.
+
+The build embeds every extension in `pi-config/extensions`: top-level
+TypeScript and JavaScript files, and subdirectories with `pi.extensions` in
+`package.json` or an `index.ts` or `index.js` entry point. It also records a
+hash of each extension's files. Pi uses the embedded copy while the files on
+disk still match, and otherwise loads the extension from disk, so after an edit
+`/reload` is enough. Rebuild to embed the new version, or after a change to Pi
+itself. With `--no-disk-code`, edited extensions need a rebuild.
+
+Set `PI_VIM_EXTENSION` to override the Vim source path at build time. The
+Gondolin vendored VFS modules are explicit entry points because its runtime
+loader rewrites require paths. The llama broker is an external Node process that
+runs from the extension's directory.

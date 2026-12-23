@@ -27,6 +27,7 @@ import {
 import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
 import { embeddedFactories } from "./embedded-factories.ts";
+import { fingerprintExtension } from "./extension-fingerprint.ts";
 import type {
 	EntryRenderer,
 	Extension,
@@ -621,9 +622,11 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
 	const extensionsDir = path.join(getAgentDir(), "extensions");
 	const relativePath = path.relative(extensionsDir, extensionPath);
 	const realRelativePath = path.relative(canonicalizePath(extensionsDir), canonicalizePath(extensionPath));
-	const embeddedFactory = embeddedFactories.get(relativePath) ?? embeddedFactories.get(realRelativePath);
-	if (embeddedFactory) {
-		return embeddedFactory;
+	const embeddedKey = [relativePath, realRelativePath].find((key) => embeddedFactories.has(key));
+	const embedded = embeddedKey === undefined ? undefined : embeddedFactories.get(embeddedKey);
+	// An extension edited since the build loads from disk, so /reload shows the edit.
+	if (embeddedKey && embedded?.fingerprint === fingerprintExtension(extensionsDir, embeddedKey)) {
+		return embedded.factory;
 	}
 
 	if (isCurrentCacheToken(cacheToken)) {

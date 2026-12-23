@@ -1,6 +1,7 @@
 // Stage local extension sources and generate static imports for Bun AOT.
 import { cpSync, existsSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fingerprintExtension } from "../packages/coding-agent/src/core/extensions/extension-fingerprint.ts";
 import { readPiManifest } from "../packages/coding-agent/src/core/pi-manifest.ts";
 
 const [source, stage, registry, vimSource] = process.argv.slice(2);
@@ -42,6 +43,7 @@ for (const entry of entries) {
 	const binding = `extension${imports.length}`;
 	const specifier = `./${path.relative(path.dirname(registry), entry)}`;
 	imports.push(`import ${binding} from ${JSON.stringify(specifier)};`);
-	factories.push(`  [${JSON.stringify(key)}, ${binding}],`);
+	const fingerprint = fingerprintExtension(source, key);
+	factories.push(`  [${JSON.stringify(key)}, { factory: ${binding}, fingerprint: "${fingerprint}" }],`);
 }
 writeFileSync(registry, [...imports, "export const embeddedFactories = new Map([", ...factories, "]);", ""].join("\n"));
