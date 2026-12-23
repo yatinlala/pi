@@ -36,10 +36,10 @@ merges `upstream/stable`.
 ## Config and extensions
 
 `pi-config/` holds the extensions, theme, settings, keybindings and prompt
-additions. `pi-config/link.sh` links each of them into `$PI_CODING_AGENT_DIR`
-(default: `~/.config/pi`). Logins, sessions and other local state stay there as
-real files, outside this repository. `pi-config/skills/` is linked but ignored
-by git.
+additions. `./build.sh --link` also links each of them into
+`$PI_CODING_AGENT_DIR` (default: `~/.config/pi`); once is enough. Logins,
+sessions and other local state stay there as real files, outside this
+repository. `pi-config/skills/` is linked but ignored by git.
 
 In a fresh checkout, first install the Gondolin extension's dependencies and
 guest image; see `pi-config/extensions/gondolin/README.md`.

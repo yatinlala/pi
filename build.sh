@@ -3,6 +3,7 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")"
 root=$PWD
 update=false
+link=false
 build_args=()
 extra_entries=()
 allow_disk=(--aot-allow-code-from-disk)
@@ -11,11 +12,13 @@ for arg in "$@"; do
   case "$arg" in
     --help|-h)
       cat <<'HELP'
-Usage: ./build.sh [--update] [--no-disk-code]
+Usage: ./build.sh [--link] [--update] [--no-disk-code]
 
 Reinstall npm dependencies, refresh model data, and build
 build/pi-extensions with the extensions in pi-config/ embedded.
 
+  --link          Also link pi-config/ into $PI_CODING_AGENT_DIR
+                  (default: ~/.config/pi).
   --update        Merge upstream/stable, then build in Nix.
                   Requires Nix and a clean bun-aot checkout
                   (changes to pi-config/settings.json may stay).
@@ -27,6 +30,7 @@ HELP
       exit 0
       ;;
     --update) update=true; continue ;;
+    --link) link=true ;;
     --full|--refresh-models|--embed-all) continue ;; # Already enabled by default.
     --no-disk-code) allow_disk=() ;;
     *) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
@@ -42,6 +46,19 @@ if "$update"; then
   command -v nix >/dev/null || { printf '%s\n' '--update requires Nix.' >&2; exit 1; }
   git pull --no-rebase --no-edit upstream stable
   exec nix develop --command ./build.sh "${build_args[@]}"
+fi
+if "$link"; then
+  # One link per item: Pi's logins and sessions stay in its config directory, outside the repository.
+  target="${PI_CODING_AGENT_DIR:-$HOME/.config/pi}"
+  mkdir -p "$target"
+  for item in extensions themes skills settings.json keybindings.json APPEND_SYSTEM.md; do
+    [[ -e "pi-config/$item" ]] || continue
+    if [[ -e "$target/$item" && ! -L "$target/$item" ]]; then
+      printf 'Not a link, move it first: %s\n' "$target/$item" >&2
+      exit 1
+    fi
+    ln -sfnv -- "$root/pi-config/$item" "$target/$item"
+  done
 fi
 mkdir -p build
 npm ci --ignore-scripts --no-audit --no-fund
