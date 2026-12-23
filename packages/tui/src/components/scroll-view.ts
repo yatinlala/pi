@@ -29,6 +29,9 @@ export class ScrollView extends Container {
 	private currentScrollbar: ScrollViewScrollbar;
 	private readonly scrollbarHideDelayMs: number;
 	private currentScrollTop = 0;
+	/** See {@link rowOffset}. */
+	private currentRowOffset = 0;
+	private scrollbarColumnReserved = false;
 	private contentHeight = 0;
 	private currentViewportHeight = 0;
 	/**
@@ -72,6 +75,14 @@ export class ScrollView extends Container {
 		return this.currentScrollTop;
 	}
 
+	/**
+	 * Pixels the content is drawn below (positive) or above (negative) its rows, always less than a row. Only
+	 * `scrollByPixels()` makes it nonzero; every other scroll lands on a whole row.
+	 */
+	get rowOffset(): number {
+		return this.currentRowOffset;
+	}
+
 	get isFollowingEnd(): boolean {
 		return this.followingEnd;
 	}
@@ -104,7 +115,15 @@ export class ScrollView extends Container {
 	}
 
 	getContentWidth(width: number): number {
-		return this.scrollbar === "always" && width > 1 ? width - 1 : width;
+		const reserved = this.scrollbar === "always" || (this.scrollbar === "auto" && this.scrollbarColumnReserved);
+		return reserved && width > 1 ? width - 1 : width;
+	}
+
+	/** Keep an `auto` scrollbar in a column of its own instead of over the content. Returns whether this changed. */
+	setScrollbarColumnReserved(reserved: boolean): boolean {
+		if (reserved === this.scrollbarColumnReserved) return false;
+		this.scrollbarColumnReserved = reserved;
+		return this.scrollbar === "auto";
 	}
 
 	private markScrollbarActivity(): void {
@@ -145,14 +164,16 @@ export class ScrollView extends Container {
 		const nextFollowingEnd = !nextFollowSuppressedAtEnd && this.followEnd && next === maxScrollTop;
 		if (
 			next === this.currentScrollTop &&
+			this.currentRowOffset === 0 &&
 			nextFollowingEnd === this.followingEnd &&
 			nextFollowSuppressedAtEnd === this.followSuppressedAtEnd
 		) {
 			return;
 		}
-		const moved = next !== this.currentScrollTop;
+		const moved = next !== this.currentScrollTop || this.currentRowOffset !== 0;
 		if (moved) this.resizeAnchor = undefined;
 		this.currentScrollTop = next;
+		this.currentRowOffset = 0;
 		this.followingEnd = nextFollowingEnd;
 		this.followSuppressedAtEnd = nextFollowSuppressedAtEnd;
 		if (moved) this.markScrollbarActivity();
@@ -167,20 +188,58 @@ export class ScrollView extends Container {
 		const next = Math.max(0, Math.min(maxScrollTop, start + requested));
 		const moved = next - start;
 		const wasFollowingEnd = this.followingEnd;
+		const hadRowOffset = this.currentRowOffset !== 0;
 		if (moved !== 0) this.resizeAnchor = undefined;
 		this.currentScrollTop = next;
+		this.currentRowOffset = 0;
 		this.followingEnd = this.followEnd && next === maxScrollTop;
 		this.followSuppressedAtEnd = false;
 		if (moved !== 0) this.markScrollbarActivity();
-		if (moved !== 0 || this.followingEnd !== wasFollowingEnd) this.requestRenderCallback?.();
+		if (moved !== 0 || hadRowOffset || this.followingEnd !== wasFollowingEnd) this.requestRenderCallback?.();
 		return requested - moved;
+	}
+
+	/**
+	 * Scroll by whole pixels, for terminals that draw rows shifted by a fraction. The first row rounds towards the
+	 * scroll direction, as in the smooth scrolling protocol, so a row entering the view is always laid out.
+	 */
+	scrollByPixels(pixels: number, rowHeight: number): void {
+		this.scrollToPixels(this.pixelPosition(rowHeight) + pixels, rowHeight);
+	}
+
+	/** Scroll to a distance in whole pixels from the start of the content; see `scrollByPixels()`. */
+	scrollToPixels(position: number, rowHeight: number): void {
+		const maxScrollTop = Math.max(0, this.contentHeight - this.currentViewportHeight);
+		const start = this.pixelPosition(rowHeight);
+		const next = Math.max(0, Math.min(maxScrollTop * rowHeight, position));
+		if (next === start) return;
+		this.resizeAnchor = undefined;
+		this.currentScrollTop = next > start ? Math.ceil(next / rowHeight) : Math.floor(next / rowHeight);
+		this.currentRowOffset = this.currentScrollTop * rowHeight - next;
+		this.followingEnd = this.followEnd && next === maxScrollTop * rowHeight;
+		this.followSuppressedAtEnd = false;
+		this.markScrollbarActivity();
+		this.requestRenderCallback?.();
+	}
+
+	/** Pixels scrolled from the start of the content. */
+	pixelPosition(rowHeight: number): number {
+		if (this.followingEnd) return Math.max(0, this.contentHeight - this.currentViewportHeight) * rowHeight;
+		return this.currentScrollTop * rowHeight - this.currentRowOffset;
+	}
+
+	/** Draw the content on whole rows again, without asking for a render. */
+	clearRowOffset(): void {
+		this.currentRowOffset = 0;
 	}
 
 	scrollToStart(): void {
 		const changed =
 			this.currentScrollTop !== 0 ||
+			this.currentRowOffset !== 0 ||
 			this.followingEnd !== (this.followEnd && this.contentHeight <= this.currentViewportHeight);
 		this.currentScrollTop = 0;
+		this.currentRowOffset = 0;
 		this.followingEnd = this.followEnd && this.contentHeight <= this.currentViewportHeight;
 		this.followSuppressedAtEnd = false;
 		if (changed) {
@@ -192,8 +251,10 @@ export class ScrollView extends Container {
 
 	scrollToEnd(): void {
 		const next = Math.max(0, this.contentHeight - this.currentViewportHeight);
-		const changed = this.currentScrollTop !== next || this.followingEnd !== this.followEnd;
+		const changed =
+			this.currentScrollTop !== next || this.currentRowOffset !== 0 || this.followingEnd !== this.followEnd;
 		this.currentScrollTop = next;
+		this.currentRowOffset = 0;
 		this.followingEnd = this.followEnd;
 		this.followSuppressedAtEnd = false;
 		if (changed) {
@@ -214,6 +275,7 @@ export class ScrollView extends Container {
 		const rendered = getRenderedChildLines(this.child);
 		const content = rendered?.height === this.contentHeight ? rendered : undefined;
 		const maxScrollTop = Math.max(0, this.contentHeight - this.currentViewportHeight);
+		const previousScrollTop = this.currentScrollTop;
 		let anchor: ChildLinesAnchor | undefined;
 		if (this.followingEnd) {
 			this.currentScrollTop = maxScrollTop;
@@ -232,8 +294,22 @@ export class ScrollView extends Container {
 			// and narrowing back returns there.
 			if (anchor && this.currentScrollTop === maxScrollTop) this.followSuppressedAtEnd = true;
 		}
+		// A partial row belongs to the row it was scrolled to, and nothing is drawn beyond the end of the content.
+		if (
+			this.followingEnd ||
+			this.currentScrollTop !== previousScrollTop ||
+			(this.currentRowOffset < 0 && this.currentScrollTop === maxScrollTop)
+		) {
+			this.currentRowOffset = 0;
+		}
 		if (this.currentScrollTop < maxScrollTop) this.followSuppressedAtEnd = false;
-		if (this.followEnd && this.currentScrollTop === maxScrollTop && !this.followSuppressedAtEnd) {
+		// Less than a row before the end, the last row is laid out already but the end is not reached.
+		if (
+			this.followEnd &&
+			this.currentScrollTop === maxScrollTop &&
+			this.currentRowOffset === 0 &&
+			!this.followSuppressedAtEnd
+		) {
 			this.followingEnd = true;
 		}
 		// Old output is dropped once it cannot be used: when following the end, and when the content changed without a

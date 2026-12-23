@@ -100,6 +100,7 @@ export interface SettingsConfig {
 	fullscreenScrollbar: ScrollViewScrollbar;
 	fullscreenCopyOnSelect: boolean;
 	fullscreenWheelScrollLines: WheelScrollLines;
+	fullscreenSmoothScroll: boolean;
 	warnings: WarningSettings;
 	notices: NoticeSettings;
 }
@@ -140,6 +141,7 @@ export interface SettingsCallbacks {
 	onFullscreenScrollbarChange: (mode: ScrollViewScrollbar) => void;
 	onFullscreenCopyOnSelectChange: (enabled: boolean) => void;
 	onFullscreenWheelScrollLinesChange: (lines: WheelScrollLines) => void;
+	onFullscreenSmoothScrollChange: (enabled: boolean) => void;
 	onWarningsChange: (warnings: WarningSettings) => void;
 	onNoticeChange: (key: keyof NoticeSettings, shown: boolean) => void;
 	onCancel: () => void;
@@ -803,6 +805,14 @@ export class SettingsSelectorComponent extends Container {
 				],
 			},
 			{
+				id: "fullscreen-smooth-scroll",
+				label: "Fullscreen smooth scrolling",
+				description:
+					"Scroll the fullscreen transcript by pixels; needs a terminal with Kitty's smooth scrolling and detailed mouse protocols",
+				currentValue: config.fullscreenSmoothScroll ? "true" : "false",
+				values: ["true", "false"],
+			},
+			{
 				id: "theme",
 				label: "Theme",
 				description: "Color theme for the interface",
@@ -1031,6 +1041,9 @@ export class SettingsSelectorComponent extends Container {
 						break;
 					case "fullscreen-wheel-scroll-lines":
 						callbacks.onFullscreenWheelScrollLinesChange(newValue === "auto" ? "auto" : parseInt(newValue, 10));
+						break;
+					case "fullscreen-smooth-scroll":
+						callbacks.onFullscreenSmoothScrollChange(newValue === "true");
 						break;
 					case "theme":
 						callbacks.onThemeChange(newValue);

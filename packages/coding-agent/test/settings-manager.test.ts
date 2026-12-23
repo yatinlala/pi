@@ -594,15 +594,18 @@ describe("SettingsManager", () => {
 		expect(manager.getFullscreenExitOutput()).toBe("transcript");
 		expect(manager.getFullscreenScrollbar()).toBe("auto");
 		expect(manager.getFullscreenCopyOnSelect()).toBe(true);
+		expect(manager.getFullscreenSmoothScroll()).toBe(false);
 
 		manager.setFullscreenExitOutput("resume-hint");
 		manager.setFullscreenScrollbar("hidden");
 		manager.setFullscreenCopyOnSelect(false);
+		manager.setFullscreenSmoothScroll(true);
 		await manager.flush();
 		const savedSettings = JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf-8"));
 		expect(savedSettings.fullscreenExitOutput).toBe("resume-hint");
 		expect(savedSettings.fullscreenScrollbar).toBe("hidden");
 		expect(savedSettings.fullscreenCopyOnSelect).toBe(false);
+		expect(savedSettings.fullscreenSmoothScroll).toBe(true);
 
 		writeFileSync(
 			join(agentDir, "settings.json"),

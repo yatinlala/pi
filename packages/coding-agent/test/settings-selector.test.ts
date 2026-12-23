@@ -28,11 +28,13 @@ describe("SettingsSelectorComponent", () => {
 		const onScrollbarChange = vi.fn();
 		const onCopyOnSelectChange = vi.fn();
 		const onWheelScrollLinesChange = vi.fn();
+		const onSmoothScrollChange = vi.fn();
 		const config = {
 			fullscreenExitOutput: "transcript",
 			fullscreenScrollbar: "auto",
 			fullscreenCopyOnSelect: true,
 			fullscreenWheelScrollLines: 7,
+			fullscreenSmoothScroll: false,
 			warnings: {},
 			defaultModel: "not set",
 			availableDefaultModels: [],
@@ -45,6 +47,7 @@ describe("SettingsSelectorComponent", () => {
 			onFullscreenScrollbarChange: onScrollbarChange,
 			onFullscreenCopyOnSelectChange: onCopyOnSelectChange,
 			onFullscreenWheelScrollLinesChange: onWheelScrollLinesChange,
+			onFullscreenSmoothScrollChange: onSmoothScrollChange,
 		} as unknown as SettingsCallbacks;
 
 		const cycle = (label: string, count: number) => {
@@ -62,6 +65,8 @@ describe("SettingsSelectorComponent", () => {
 		// #9758: custom values from settings.json stay in the cycle.
 		cycle("Fullscreen wheel scrolling", 3);
 		expect(onWheelScrollLinesChange.mock.calls.flat()).toEqual([10, "auto", 1]);
+		cycle("Fullscreen smooth scrolling", 2);
+		expect(onSmoothScrollChange.mock.calls.flat()).toEqual([true, false]);
 	});
 
 	it("cycles through share destinations", () => {

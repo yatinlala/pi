@@ -142,6 +142,7 @@ describe("createInteractiveTui", () => {
 					settingsManager: {
 						getFullscreenCopyOnSelect: () => boolean;
 						getFullscreenWheelScrollLines: () => WheelScrollLines;
+						getFullscreenSmoothScroll: () => boolean;
 					};
 				};
 			};
@@ -155,7 +156,11 @@ describe("createInteractiveTui", () => {
 		const context = Object.assign(Object.create(InteractiveMode.prototype), {
 			runtimeHost: {
 				session: {
-					settingsManager: { getFullscreenCopyOnSelect: () => true, getFullscreenWheelScrollLines: () => "auto" },
+					settingsManager: {
+						getFullscreenCopyOnSelect: () => true,
+						getFullscreenWheelScrollLines: () => "auto",
+						getFullscreenSmoothScroll: () => false,
+					},
 				},
 			},
 			renderer,

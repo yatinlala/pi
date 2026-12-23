@@ -24,9 +24,10 @@ const DEFAULT_SEQUENCE_TIMEOUT_MS = 50;
 const DEFAULT_ESCAPE_TIMEOUT_MS = 10;
 const BRACKETED_PASTE_START = "\x1b[200~";
 const BRACKETED_PASTE_END = "\x1b[201~";
-// Color and program-status OSC replies, XTVersion, and Kitty graphics replies.
+// Color, program-status and smooth-scroll OSC replies, XTVersion, and Kitty graphics replies.
 // Until their header is complete, the input may be batched legacy Alt keystrokes.
-const TERMINAL_REPLY_HEADER_PATTERN = /^\x1b(?:\](?:1[01];|4;\d{1,3};|7501;\?)|P>\||_G(?:[a-z]=\d+,)*[a-z]=\d+;)/;
+const TERMINAL_REPLY_HEADER_PATTERN =
+	/^\x1b(?:\](?:1[01];|4;\d{1,3};|7501;\?|2254;a=q)|P>\||_G(?:[a-z]=\d+,)*[a-z]=\d+;)/;
 
 function isControlString(data: string): boolean {
 	return data.startsWith(`${ESC}]`) || data.startsWith(`${ESC}P`) || data.startsWith(`${ESC}_`);

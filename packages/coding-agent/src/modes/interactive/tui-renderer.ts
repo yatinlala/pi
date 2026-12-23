@@ -13,6 +13,7 @@ export interface InteractiveTuiOptions {
 	readonly onRightClickPaste?: () => void;
 	readonly fullscreenCopyOnSelect?: boolean;
 	readonly fullscreenWheelScrollLines?: WheelScrollLines;
+	readonly fullscreenSmoothScroll?: boolean;
 }
 
 /** Composition root shared by coding-agent presentations. */
@@ -36,6 +37,7 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
 			onRightClickPaste: options.onRightClickPaste,
 			copyOnSelect: options.fullscreenCopyOnSelect,
 			wheelScrollLines: options.fullscreenWheelScrollLines ?? "auto",
+			smoothScroll: options.fullscreenSmoothScroll,
 			copySelection: async (text) => {
 				try {
 					await copyToClipboard(text);

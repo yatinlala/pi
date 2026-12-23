@@ -313,6 +313,46 @@ export function getScrollbarGeometry(box: LayoutBox, includeHiddenAuto = false):
 	};
 }
 
+export interface ScrollbarPixelGeometry {
+	/** Pixels from the top of the track. */
+	thumbTop: number;
+	thumbHeight: number;
+	trackHeight: number;
+	/** Scroll position in pixels at the end of the content. */
+	maxPosition: number;
+}
+
+/** The thumb of a visible scrollbar in pixels, following the scroll view's position between rows. */
+export function getScrollbarPixelGeometry(
+	box: LayoutBox,
+	geometry: ScrollbarGeometry,
+	cellHeight: number,
+): ScrollbarPixelGeometry {
+	const trackHeight = geometry.trackHeight * cellHeight;
+	const contentHeight = (geometry.maxScrollTop + geometry.trackHeight) * cellHeight;
+	const minThumbHeight = Math.min(2 * cellHeight, trackHeight);
+	const thumbHeight = Math.max(minThumbHeight, Math.round((trackHeight * trackHeight) / contentHeight));
+	const maxPosition = geometry.maxScrollTop * cellHeight;
+	const position = box.scrollView?.pixelPosition(cellHeight) ?? 0;
+	const thumbTop = maxPosition === 0 ? 0 : Math.round((position / maxPosition) * (trackHeight - thumbHeight));
+	return { thumbTop, thumbHeight, trackHeight, maxPosition };
+}
+
+/** Replace the thumb's cells with the track, for a thumb that is drawn as an image over it. */
+export function paintTrackOverThumb(
+	screen: readonly string[],
+	scrollView: ScrollView,
+	geometry: ScrollbarGeometry,
+	totalWidth: number,
+): string[] {
+	const track = scrollView.scrollbarTrackStyle("│");
+	return screen.map((line, row) =>
+		row < geometry.thumbTop || row >= geometry.thumbTop + geometry.thumbHeight
+			? line
+			: replaceScrollbarCell(line, geometry.column, totalWidth, track, scrollView.scrollbar !== "always"),
+	);
+}
+
 function paintScrollbar(box: LayoutBox, screen: string[], totalWidth: number): void {
 	const geometry = getScrollbarGeometry(box);
 	if (!geometry || !box.scrollView) return;
@@ -385,6 +425,23 @@ function paintBox(box: LayoutBox, screen: string[], totalWidth: number): void {
 	}
 
 	paintScrollbar(box, screen, totalWidth);
+}
+
+/**
+ * Paint one content row of a laid-out scroll view, on or off screen, at the view's first row.
+ * Returns the full-width screen line without the scrollbar.
+ */
+export function paintScrollContentRow(box: LayoutBox, contentRow: number, totalWidth: number): string {
+	const child = box.children[0];
+	if (!child || contentRow < 0 || contentRow >= child.rect.height) return "";
+	const shift = box.rect.y - (child.rect.y + contentRow);
+	translateBox(child, shift);
+	updateClips(child, { ...box.clip, y: box.rect.y, height: 1 });
+	const screen = Array.from({ length: box.rect.y + 1 }, () => "");
+	paintBox(child, screen, totalWidth);
+	translateBox(child, -shift);
+	updateClips(child, box.clip);
+	return screen[box.rect.y] ?? "";
 }
 
 /**

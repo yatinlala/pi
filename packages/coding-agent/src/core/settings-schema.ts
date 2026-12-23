@@ -472,6 +472,13 @@ export const SettingsSchema = Type.Object(
 				default: SETTINGS_DEFAULTS.fullscreenWheelScrollLines,
 			}),
 		),
+		fullscreenSmoothScroll: Type.Optional(
+			Type.Boolean({
+				description:
+					"Scroll the fullscreen transcript by pixels on terminals with Kitty's smooth scrolling and detailed mouse protocols.",
+				default: SETTINGS_DEFAULTS.fullscreenSmoothScroll,
+			}),
+		),
 		queueMode: Type.Optional(
 			Type.Union([Type.Literal("all"), Type.Literal("one-at-a-time")], {
 				description: "Legacy setting migrated to steeringMode.",

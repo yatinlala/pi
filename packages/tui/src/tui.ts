@@ -14,6 +14,7 @@ import {
 } from "./terminal-colors.ts";
 import {
 	getCapabilities,
+	getCellDimensions,
 	getImageLineExtent,
 	getMaxKittyImageRows,
 	isImageLine,
@@ -1641,6 +1642,9 @@ export abstract class TuiBase extends Container implements TUI {
 			return true;
 		}
 
+		// A resize may ask again; the same size changes no component output.
+		const current = getCellDimensions();
+		if (current.widthPx === widthPx && current.heightPx === heightPx) return true;
 		setCellDimensions({ widthPx, heightPx });
 		// Invalidate all components so images re-render with correct dimensions.
 		this.invalidate();

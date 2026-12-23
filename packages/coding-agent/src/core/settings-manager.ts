@@ -1329,6 +1329,16 @@ export class SettingsManager {
 		this.save();
 	}
 
+	getFullscreenSmoothScroll(): boolean {
+		return this.settings.fullscreenSmoothScroll ?? SETTINGS_DEFAULTS.fullscreenSmoothScroll;
+	}
+
+	setFullscreenSmoothScroll(enabled: boolean): void {
+		this.globalSettings.fullscreenSmoothScroll = enabled;
+		this.markModified("fullscreenSmoothScroll");
+		this.save();
+	}
+
 	getImageAutoResize(): boolean {
 		return this.settings.images?.autoResize ?? SETTINGS_DEFAULTS.images.autoResize;
 	}
