@@ -1,3 +1,9 @@
+This is my personal fork of Pi. I intend to keep it close to upstream. 
+
+It is AoT compiled w/ Bun, bundles my extensions directly into the binary, and implements [smooth pixel scrolling](https://github.com/kovidgoyal/kitty/issues/10936).
+
+---
+
 <p align="center">
   <a href="https://pi.dev">
     <img alt="pi logo" src="https://pi.dev/logo-auto.svg" width="128">
