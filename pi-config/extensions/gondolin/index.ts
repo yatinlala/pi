@@ -435,9 +435,12 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
-	pi.on("session_start", async (_event, ctx) => {
-		await ensureVm(ctx);
-		showVmStatus(ctx);
+	pi.on("session_start", (_event, ctx) => {
+		// Boot while the user types: everything that needs the guest waits for it.
+		ensureVm(ctx).catch((error) => {
+			ctx.ui.setStatus("gondolin", ctx.ui.theme.fg("error", "VM: failed"));
+			ctx.ui.notify(`Gondolin VM failed to start: ${error instanceof Error ? error.message : error}`, "error");
+		});
 	});
 
 	async function stopVm() {

@@ -35,6 +35,7 @@ function createDisk(disk: string) {
 
 // Gondolin 0.14 only exposes the root drive. Append a raw virtio disk and
 // a software-only display via its QEMU launcher hook. No host GPU or sockets.
+// Without the clock (rtc) the guest kernel waits 1.2 s for it at every boot.
 export async function boot(project: string, disk: string, vfs: VMOptions["vfs"]) {
 	if (!fs.existsSync(disk)) createDisk(disk);
 	if (!fs.lstatSync(disk).isFile()) throw new Error(`Not a regular guest disk: ${disk}`);
@@ -47,6 +48,7 @@ export async function boot(project: string, disk: string, vfs: VMOptions["vfs"])
 exec /usr/bin/qemu-system-x86_64 "$@" \\
   -drive file=${dir}/disk,format=raw,if=none,id=cache,discard=unmap \\
   -device virtio-blk-device,drive=cache \\
+  -machine rtc=on \\
   -global virtio-mmio.force-legacy=false -device virtio-gpu-device -device virtio-mouse-device -device virtio-keyboard-device
 `, { mode: 0o700 });
 		const vm = await VM.create({
