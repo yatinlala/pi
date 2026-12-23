@@ -5,6 +5,7 @@ import { ReadonlyProvider, RealFSProvider, type VM } from "@earendil-works/gondo
 import { Type } from "typebox";
 import { importClipboardFiles } from "./clipboard.ts";
 import { boot, reserveDisk } from "./machine.ts";
+import { recordPackages, sharedDisk, updateSharedDisk } from "./shared-store.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	type BashOperations,
@@ -402,7 +403,7 @@ export default function (pi: ExtensionAPI) {
 			...(configSource ? { [GUEST_CONFIG]: new ReadonlyProvider(new RealFSProvider(configSource)) } : {}),
 		};
 		storage ??= reserveDisk(localCwd);
-		const created = await boot(localCwd, storage.disk, { mounts });
+		const created = await boot(localCwd, storage.disk, { mounts }, await sharedDisk());
 		vm = created;
 		showVmStatus(ctx);
 		ctx?.ui.notify(`Gondolin VM ready. ${localCwd} is mounted at ${GUEST_WORKSPACE}.`, "info");
@@ -451,6 +452,7 @@ export default function (pi: ExtensionAPI) {
 			if (!active.getHostPid()) return;
 			const result = await active.exec(["/bin/sync"], { signal: AbortSignal.timeout(5000) });
 			if (result.exitCode !== 0) throw new Error(`Guest sync failed: ${result.stderr}`);
+			if (storage) await recordPackages(active, storage.disk);
 		} finally {
 			await active.close();
 		}
@@ -532,7 +534,7 @@ except DDGSException as error:
 	});
 
 	pi.registerCommand("vm", {
-		description: "Guest status and controls: /vm [on|off|status|shell|reset|clean] (off runs standard tools on host)",
+		description: "Guest status and controls: /vm [on|off|status|shell|reset|clean|update] (off runs standard tools on host)",
 		handler: async (args, ctx) => {
 			const action = args.trim().toLowerCase() || "status";
 			if (action !== "status" && !ctx.isIdle()) throw new Error("Wait for the agent to finish first.");
@@ -555,6 +557,13 @@ except DDGSException as error:
 				return resetVm(ctx, action === "clean");
 			}
 			const activeVm = await ensureVm(ctx);
+			if (action === "update") {
+				if (storage) await recordPackages(activeVm, storage.disk);
+				ctx.ui.notify("Updating the shared package disk.", "info");
+				await updateSharedDisk();
+				ctx.ui.notify("Shared package disk updated. VMs use it from their next start, or /vm reset.", "info");
+				return;
+			}
 			if (action === "shell") {
 				if (ctx.mode !== "tui") throw new Error("/vm shell requires interactive Pi.");
 				await ctx.ui.custom<void>(async (tui, _theme, _kb, done) => {
@@ -570,7 +579,7 @@ except DDGSException as error:
 				});
 				return;
 			}
-			if (action !== "status") throw new Error("Usage: /vm [on|off|status|shell|reset|clean]");
+			if (action !== "status") throw new Error("Usage: /vm [on|off|status|shell|reset|clean|update]");
 			const usage = await activeVm.exec("echo CPUs: $(nproc); free -h; df -h / /nix");
 			if (usage.exitCode !== 0) throw new Error(usage.stderr);
 			ctx.ui.notify(

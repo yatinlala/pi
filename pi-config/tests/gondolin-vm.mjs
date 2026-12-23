@@ -4,14 +4,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { RealFSProvider, ReadonlyProvider } from '../extensions/gondolin/node_modules/@earendil-works/gondolin/dist/src/index.js';
-import { boot, reserveDisk } from '../extensions/gondolin/machine.ts';
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-machine-'));
+const cacheHome = path.join(os.homedir(), '.cache');
+const root = fs.mkdtempSync(path.join(cacheHome, 'pi-machine-test-'));
+fs.symlinkSync(path.join(cacheHome, 'gondolin'), path.join(root, 'gondolin'));
+process.env.XDG_CACHE_HOME = root;
+const { boot, reserveDisk } = await import('../extensions/gondolin/machine.ts');
+const { sharedDisk } = await import('../extensions/gondolin/shared-store.ts');
+
 const project = path.join(root, 'project');
 fs.mkdirSync(project);
-const slot = reserveDisk(project);
-const cache = path.dirname(slot.disk);
-slot.release();
 
 async function session(...commands) {
   const slot = reserveDisk(project);
@@ -22,7 +24,7 @@ async function session(...commands) {
     const vm = await boot(project, slot.disk, { mounts: {
       '/workspace': new RealFSProvider(project),
       '/pi-config': new ReadonlyProvider(new RealFSProvider(project)),
-    } });
+    } }, await sharedDisk());
     try {
       await vm.fs.writeFile('/tmp/owned', 'test');
       let output;
@@ -106,6 +108,5 @@ NIX
   `), 'passed');
   console.log('PASS: non-root RPC, sudo, direnv, sandboxed build, Hyprland, exclusive slots, warm store and fresh root');
 } finally {
-  fs.rmSync(cache, { recursive: true });
   fs.rmSync(root, { recursive: true });
 }

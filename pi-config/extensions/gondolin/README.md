@@ -7,6 +7,7 @@ util-linux, curl, uv and Node. From this directory:
 npm ci --ignore-scripts
 npm run build
 node ../../tests/gondolin-vm.mjs
+node ../../tests/gondolin-shared-store.mjs
 ```
 
 Rebuild after changing image packages, guest scripts or build inputs. Restart Pi or `/reload`
@@ -21,10 +22,28 @@ to load extension changes. Pi's normal session/resume behavior is unchanged.
   `/nix` and `/cache`. `/vm clean` also discards **this slot's** caches after confirmation.
 - `/workspace` writes through to the launch directory. Launch in the project,
   not your home directory. Pi config and runtime mounts are read-only.
-- `/nix` and `/cache` share a sparse 32 GiB guest disk under
-  `$XDG_CACHE_HOME/pi-gondolin` (default `~/.cache/pi-gondolin`). A canonical
-  project path selects a pool; overlapping sessions use separate disks.
+- `/nix` and `/cache` are on a sparse 32 GiB guest disk under
+  `$XDG_CACHE_HOME/pi-gondolin/projects` (default `~/.cache/pi-gondolin`). A
+  canonical project path selects a pool; overlapping sessions use separate disks.
   Stop Pi before removing unused disks. The host Nix store is never mounted.
+- `/vm update` adds packages that projects fetched to the shared package disk.
+
+## Shared packages
+
+`pi-gondolin/shared.ext4` holds cache.nixos.org packages for all projects. QEMU
+attaches it read-only, so guest root cannot change it. The guest's `/nix/store`
+is an overlayfs: the shared disk below, the project's own packages above. Nix's
+experimental `local-overlay-store` tracks which layer has each package.
+
+When a VM stops, the names of its own packages are saved next to its disk.
+`/vm update` boots a VM without project files on a copy of the shared disk,
+downloads those packages from cache.nixos.org with signature checks, then renames
+the copy into place. Running VMs keep the old disk until they restart. Local
+builds and flake sources stay on the project disk.
+
+After an update, run `nix store optimise` in an existing project to drop packages
+the shared disk now has. Never remove packages from the shared disk: project
+disks refer to them. To start over, stop Pi and delete all of `pi-gondolin`.
 
 Guest commands and file RPCs run as `pi` with the workspace owner's UID and
 passwordless guest sudo (`sudo apk add …`). This is for compatibility, not
