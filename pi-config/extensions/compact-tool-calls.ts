@@ -1,127 +1,167 @@
-// Compact shell and file tool transcript rows; Ctrl+O keeps the original renderers.
+// Dense shell and file tool rows, with a continuous highlight when expanded.
 import { stripVTControlCharacters } from "node:util";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Container, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
-class SummaryLine {
-	suffix = "";
-	readonly label: string;
-	readonly padding: number;
+const removedBg = { kind: "rgb", r: 74, g: 32, b: 35 } as const;
+const addedBg = { kind: "rgb", r: 30, g: 58, b: 66 } as const;
 
-	constructor(label: string, padding = 0) {
-		this.label = label;
-		this.padding = padding;
-	}
-
-	invalidate() {}
-
-	render(width: number): string[] {
-		const padding = Math.min(this.padding, Math.max(0, Math.floor((width - 1) / 2)));
-		const available = width - 2 * padding;
-		const suffixWidth = visibleWidth(this.suffix);
-		// The truncator inserts full ANSI resets. They would cancel the tool box's background.
-		const limit = Math.min(68, suffixWidth < available ? available - suffixWidth : available);
-		const label = truncateToWidth(this.label, limit, "…").replaceAll("\x1b[0m", "");
-		return [" ".repeat(padding) + label + (suffixWidth < available ? this.suffix : "")];
-	}
+function clean(text: string): string {
+	return stripVTControlCharacters(text).replaceAll("\t", "    ").replace(/(?!\n)[\p{Cc}\p{Bidi_Control}]/gu, "");
 }
 
-function oneLine(text: string): string {
-	return stripVTControlCharacters(text).replace(/\s+/gu, " ").replace(/\p{Cc}/gu, "").trim();
+function rows(theme: Theme, expanded: boolean, layout: (width: number) => string[]) {
+	let cached: { width: number; lines: string[] } | undefined;
+	return {
+		invalidate() { cached = undefined; },
+		render(width: number) {
+			if (cached?.width === width) return cached.lines;
+			const lines = width < 1 ? [] : layout(width).map((line) => {
+				const fitted = truncateToWidth(line, width, "…", expanded);
+				return expanded ? theme.bg("selectedBg", fitted) : fitted;
+			});
+			cached = { width, lines };
+			return lines;
+		},
+	};
+}
+
+function diffFromPatch(patch: string): string[] {
+	const lines: string[] = [];
+	let oldLine = 0;
+	let newLine = 0;
+	for (const line of patch.replace(/\n$/, "").split("\n")) {
+		const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+		if (hunk) {
+			if (lines.length) lines.push(" …");
+			oldLine = Number(hunk[1]);
+			newLine = Number(hunk[2]);
+		} else if (oldLine || newLine) {
+			const sign = line[0];
+			if (sign === "-") lines.push(`-${oldLine++} ${line.slice(1)}`);
+			if (sign === "+") lines.push(`+${newLine++} ${line.slice(1)}`);
+			if (sign === " ") {
+				oldLine++;
+				lines.push(` ${newLine++} ${line.slice(1)}`);
+			}
+		}
+	}
+	return lines;
 }
 
 export default function compactToolCalls(pi: ExtensionAPI) {
 	pi.registerToolRenderer((name, next) => {
-		const isEdit = name === "edit" || name === "host_edit";
-		const isFileTool = isEdit || name === "write";
-		if (!isFileTool && name !== "bash" && name !== "host_bash") return next();
-		const base = next();
+		const shell = name === "bash" || name === "host_bash";
+		const edit = name === "edit" || name === "host_edit";
+		if (!shell && !edit && name !== "write") return next();
+		const title = shell ? name === "bash" ? "Bash" : "Host Bash" : edit ? "Edit" : "Write";
 
 		return {
-			renderShell: base?.renderShell,
+			renderShell: "self",
 			renderCall(args, theme, context) {
-				// Streamed tool arguments are not schema-validated yet.
-				const fields = args as { command?: unknown; path?: unknown; file_path?: unknown; description?: unknown } | undefined;
-				const target = isFileTool ? fields?.path ?? fields?.file_path : fields?.command;
-				if (context.expanded) {
-					if (!base?.renderCall) {
-						return new Text(`${name} ${typeof target === "string" ? target : ""}`, 0, 0);
+				const fields = args as { command?: unknown; path?: unknown; file_path?: unknown } | undefined;
+				const target = shell ? fields?.command : fields?.path ?? fields?.file_path;
+				const detail = typeof target === "string" ? clean(target) : "…";
+				if (edit && !context.expanded && !context.isPartial && !context.isError) return rows(theme, false, () => []);
+				const dot = theme.fg(context.isError ? "error" : "accent", "●");
+				return rows(theme, context.expanded, (width) => {
+					const prefix = `${dot} ${theme.bold(title)}(`;
+					const color = shell ? (line: string) => theme.fg("text", line) : (line: string) => line;
+					const prefixWidth = visibleWidth(prefix);
+					const hanging = " ".repeat(Math.min(prefixWidth, Math.max(0, width - 2)));
+					if (context.expanded) {
+						return `${detail})`.split("\n").flatMap((line, index) => {
+							const lead = index ? hanging : prefix;
+							return wrapTextWithAnsi(line, Math.max(1, width - visibleWidth(lead)))
+								.map((part, partIndex) => (partIndex ? hanging : lead) + color(part));
+						});
 					}
-					return base.renderCall(args, theme, {
-						...context,
-						// A settled edit's diff comes from its result, not a preview against the changed file.
-						argsComplete: context.argsComplete && (name !== "edit" || context.isPartial),
-						lastComponent: context.lastComponent instanceof SummaryLine ? undefined : context.lastComponent,
-					});
-				}
-
-				const raw = name === "host_bash" && typeof fields?.description === "string" && fields.description.trim()
-					? fields.description
-					: target;
-				const detail = typeof raw === "string" ? oneLine(raw) : "";
-				const title = name === "bash" ? "$" : name;
-				const padding = base?.renderShell === "self" ? context.outputPad : 0;
-				const row = new SummaryLine(`${theme.fg("toolTitle", theme.bold(title))} ${detail || "…"}`, padding);
-				context.state.compactSummary = row;
-				return row;
+					const input = `${detail.replace(/\s+/gu, " ").trim()})`;
+					const firstWidth = width - prefixWidth;
+					if (firstWidth < 1 || visibleWidth(input) <= firstWidth) return [prefix + color(input)];
+					const wrapped = wrapTextWithAnsi(input, firstWidth);
+					const tail = truncateToWidth(wrapped.slice(1).join(" ").replace(/\)$/, ""), width - hanging.length - 1, "…");
+					return [prefix + color(wrapped[0]), hanging + color(tail + ")")];
+				});
 			},
 			renderResult(result, options, theme, context) {
-				if (options.expanded) {
-					if (!base?.renderResult) {
-						return new Text(result.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n"), 0, 0);
-					}
-					return base.renderResult(result, options, theme, {
-						...context,
-						lastComponent: context.state.compactResult === context.lastComponent ? undefined : context.lastComponent,
+				const args = context.args as { path?: unknown; file_path?: unknown } | undefined;
+				const rawPath = args?.path ?? args?.file_path;
+				const path = typeof rawPath === "string" ? clean(rawPath).replaceAll("\n", " ") : "file";
+				const text = clean(result.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n")).replace(/\n+$/, "");
+				const details: { diff?: unknown; patch?: unknown } | undefined = result.details;
+				const indent = " ".repeat(shell ? title.length + 3 : 5);
+				const gutter = theme.fg("muted", "  ⎿") + indent.slice(3);
+				const timeout = (context.args as { timeout?: unknown } | undefined)?.timeout;
+				if (edit && !context.isError && !options.isPartial) {
+					const diff = typeof details?.diff === "string" && details.diff ? details.diff.split("\n") :
+						typeof details?.patch === "string" ? diffFromPatch(details.patch) : [];
+					const changes = diff.map((line) => /^([+ -])\s*(\d+) (.*)$/.exec(clean(line)));
+					const added = changes.filter((line) => line?.[1] === "+").length;
+					const removed = changes.filter((line) => line?.[1] === "-").length;
+					const digits = changes.reduce((max, line) => Math.max(max, line?.[2].length ?? 0), 1);
+					const counts = (added ? ` ${theme.fg("toolDiffAdded", `+${added}`)}` : "") +
+						(removed ? ` ${theme.fg("toolDiffRemoved", `-${removed}`)}` : "");
+					return rows(theme, options.expanded, (width) => {
+						const lines = [gutter + `Updated ${theme.bold(path)}` + counts];
+						const limit = options.expanded ? changes.length : 14;
+						for (const change of changes.slice(0, limit)) {
+							if (!change) {
+								lines.push(indent + theme.fg("muted", "…"));
+								continue;
+							}
+							const [, sign, number, code] = change;
+							const color = sign === "+" ? "toolDiffAdded" : sign === "-" ? "toolDiffRemoved" : "toolDiffContext";
+							const line = theme.fg(color, `${number.padStart(digits)} ${sign}`) + `  ${code}`;
+							const bg = sign === "+" ? addedBg : sign === "-" ? removedBg : undefined;
+							lines.push(indent + (bg ? theme.style(truncateToWidth(line, width - indent.length, "…", true), { bg }) : line));
+						}
+						if (changes.length > limit) lines.push(indent + theme.fg("muted", `… +${changes.length - limit} lines`));
+						return lines;
 					});
 				}
-
-				const row: SummaryLine = context.state.compactSummary;
-				const output = new Container();
-				context.state.compactResult = output;
-				if (options.isPartial) return output;
-
-				const duration = context.durationMs === undefined ? "" : `${(context.durationMs / 1000).toFixed(1)}s`;
-				let status = context.isError ? theme.fg("error", "failed") : theme.fg("muted", duration || "done");
-				if (isEdit && !context.isError) {
-					const details: { diff?: unknown; patch?: unknown } | undefined = result.details;
-					let added = 0;
-					let removed = 0;
-					let hasDiff = false;
-					if (name === "edit" && typeof details?.diff === "string") {
-						hasDiff = true;
-						added = details.diff.match(/^\+\s*\d+ /gm)?.length ?? 0;
-						removed = details.diff.match(/^-\s*\d+ /gm)?.length ?? 0;
-					} else if (name === "host_edit" && typeof details?.patch === "string") {
-						const start = details.patch.search(/^@@ /m);
-						if (start !== -1) {
-							// File headers start with +++ and ---, so count only inside the hunks.
-							hasDiff = true;
-							const hunks = details.patch.slice(start);
-							added = hunks.match(/^\+/gm)?.length ?? 0;
-							removed = hunks.match(/^-/gm)?.length ?? 0;
+				const content = (context.args as { content?: unknown } | undefined)?.content;
+				if (name === "write" && typeof content === "string" && !context.isError && !options.isPartial) {
+					// The result only says that the write succeeded. The file text is in the arguments.
+					const source = clean(content).replace(/\n$/, "");
+					const written = source ? source.split("\n") : [];
+					const shown = options.expanded ? written : written.slice(0, 14);
+					const digits = String(shown.length).length;
+					const count = `${written.length} ${written.length === 1 ? "line" : "lines"}`;
+					return rows(theme, options.expanded, (width) => {
+						const output = [gutter + `Wrote ${count} to ${theme.bold(path)}`];
+						const hanging = indent + " ".repeat(digits + 2);
+						for (const [index, line] of shown.entries()) {
+							const lead = indent + theme.fg("muted", String(index + 1).padStart(digits)) + "  ";
+							const body = theme.fg("toolOutput", line);
+							const parts = options.expanded ? wrapTextWithAnsi(body, Math.max(1, width - hanging.length)) : [body];
+							for (const [partIndex, part] of parts.entries()) output.push((partIndex ? hanging : lead) + part);
 						}
+						const hidden = written.length - shown.length;
+						if (hidden > 0) output.push(indent + theme.fg("muted", `… +${hidden} ${hidden === 1 ? "line" : "lines"}`));
+						return output;
+					});
+				}
+				const lines = text ? text.split("\n") : [];
+				const preview = options.expanded ? lines : context.isError
+					? [lines.findLast((line) => /^Command (exited with code|timed out|aborted)/.test(line)) ?? lines[0] ?? "Failed"]
+					: lines.slice(0, 2);
+				return rows(theme, options.expanded, (width) => {
+					const output: string[] = [];
+					for (const [index, line] of preview.entries()) {
+						const body = theme.fg(context.isError ? "error" : shell ? "thinkingText" : "toolOutput", line);
+						const parts = options.expanded ? wrapTextWithAnsi(body, Math.max(1, width - indent.length)) : [body];
+						for (const [partIndex, part] of parts.entries()) output.push((index || partIndex ? indent : gutter) + part);
 					}
-					if (hasDiff) status = `${theme.fg("success", `+${added}`)} ${theme.fg("error", `−${removed}`)}`;
-				}
-				if (name === "write" && !context.isError) {
-					const content: unknown = (context.args as { content?: unknown } | undefined)?.content;
-					if (typeof content === "string") {
-						let lines = content && !content.endsWith("\n") ? 1 : 0;
-						for (let i = content.indexOf("\n"); i !== -1; i = content.indexOf("\n", i + 1)) lines++;
-						status = theme.fg("muted", `${lines} ${lines === 1 ? "line" : "lines"}`);
+					const hidden = lines.length - preview.length;
+					if (hidden > 0) output.push(indent + theme.fg("muted", `… +${hidden} ${hidden === 1 ? "line" : "lines"}`));
+					if (shell && !options.isPartial && typeof timeout === "number" && timeout > 0) {
+						const minutes = Math.floor(timeout / 60);
+						const seconds = timeout % 60;
+						output.push((output.length ? indent : gutter) + theme.fg("muted", `(timeout ${minutes ? `${minutes}m ` : ""}${seconds}s)`));
 					}
-				}
-				row.suffix = `${theme.fg("muted", " · ")}${status}`;
-
-				if (context.isError) {
-					const text = result.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n");
-					const lines = text.split("\n").map(oneLine).filter(Boolean);
-					const message = lines.findLast((line) => /^Command (exited with code|timed out|aborted)/.test(line))
-						?? lines[0];
-					if (message) output.addChild(new SummaryLine(theme.fg("error", message), row.padding));
-				}
-				return output;
+					return output;
+				});
 			},
 		};
 	});
