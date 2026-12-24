@@ -8,3 +8,6 @@ bin/
 
 # Kept locally, not published.
 skills/
+
+# Guest image build artifacts.
+/build/

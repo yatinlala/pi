@@ -53,11 +53,12 @@
       {"src": "./desktop", "dest": "/usr/local/bin/desktop"},
       {"src": "./profile", "dest": "/etc/pi/profile"},
       {"src": "./direnvrc", "dest": "/etc/pi/direnvrc"},
-      {"src": "./node_modules/.nix-direnv", "dest": "/etc/pi/nix-direnv"},
-      {"src": "./node_modules/.nix", "dest": "/usr/bin/nix"},
+      {"src": "../../build/gondolin/nix-direnv", "dest": "/etc/pi/nix-direnv"},
+      {"src": "../../build/gondolin/nix", "dest": "/usr/bin/nix"},
+      {"src": "../../build/gondolin/nix-ld", "dest": "/lib64/ld-linux-x86-64.so.2"},
       {"src": "./gitconfig", "dest": "/etc/gitconfig"},
       {"src": "./nix.conf", "dest": "/etc/nix/nix.conf"},
-      {"src": "./node_modules/.guest-search", "dest": "/usr/lib/python3.12/site-packages"}
+      {"src": "../../build/gondolin/guest-search", "dest": "/usr/lib/python3.12/site-packages"}
     ]
   }
 }

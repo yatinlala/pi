@@ -4,6 +4,7 @@ cd -- "$(dirname -- "$0")"
 root=$PWD
 update=false
 link=false
+gondolin=false
 build_args=()
 extra_entries=()
 allow_disk=(--aot-allow-code-from-disk)
@@ -12,26 +13,27 @@ for arg in "$@"; do
   case "$arg" in
     --help|-h)
       cat <<'HELP'
-Usage: ./build.sh [--link] [--update] [--no-disk-code]
+Usage: ./build.sh [--full] [--link] [--update] [--gondolin] [--no-disk-code]
 
 Reinstall npm dependencies, refresh model data, and build
 build/pi-extensions with the extensions in pi-config/ embedded.
 
+  --full          Run with --update --link --gondolin --no-disk-code.
   --link          Also link pi-config/ into $PI_CODING_AGENT_DIR
                   (default: ~/.config/pi).
   --update        Merge upstream/stable, then build in Nix.
                   Requires Nix and a clean bun-aot checkout
                   (changes to pi-config/settings.json may stay).
+  --gondolin      Also rebuild the pi-dev:nix VM image on the Linux host.
   --no-disk-code  Disable loading code from disk.
   -h, --help      Show this help and exit.
-
---full, --refresh-models, and --embed-all are already enabled by default.
 HELP
       exit 0
       ;;
     --update) update=true; continue ;;
     --link) link=true ;;
-    --full|--refresh-models|--embed-all) continue ;; # Already enabled by default.
+    --gondolin) gondolin=true ;;
+    --full) update=true; build_args+=(--link --gondolin --no-disk-code); continue ;;
     --no-disk-code) allow_disk=() ;;
     *) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
   esac
@@ -59,6 +61,10 @@ if "$link"; then
     fi
     ln -sfnv -- "$root/pi-config/$item" "$target/$item"
   done
+fi
+if "$gondolin"; then
+  npm --prefix pi-config/extensions/gondolin ci --ignore-scripts --no-audit --no-fund
+  npm --prefix pi-config/extensions/gondolin run build
 fi
 mkdir -p build
 npm ci --ignore-scripts --no-audit --no-fund

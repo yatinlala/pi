@@ -1,9 +1,23 @@
+# Use the active dev shell's glibc without changing Alpine's library search path.
+_pi_nix_ld() {
+    if [[ -n ${NIX_LD:-} && $NIX_LD != "${_pi_loader:-}" ]]; then
+        return
+    fi
+    unset NIX_LD _pi_loader
+    if [[ -n ${NIX_CC:-} && -f $NIX_CC/nix-support/dynamic-linker ]]; then
+        _pi_loader=$(<"$NIX_CC/nix-support/dynamic-linker")
+        export NIX_LD=$_pi_loader
+    fi
+}
+
 # Only the guest user's login shells activate project code. direnv reports
 # blocked files on stderr; leave the shell usable for inspection and approval.
 if [[ $- == *i* ]]; then
     eval "$(direnv hook bash)"
+    PROMPT_COMMAND+=";_pi_nix_ld"
 else
     eval "$(direnv export bash)"
+    _pi_nix_ld
 fi
 
 # Refresh this shell too, so `desktop start && app` works like a new shell.
