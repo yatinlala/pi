@@ -16,6 +16,13 @@ zig=$PWD/node_modules/.zig/ziglang/zig
   sed -i 's/,default_permissions"/,default_permissions,allow_other"/' src/sandboxfs/main.zig
   "$zig" build -Doptimize=ReleaseSmall -Dtarget=x86_64-linux-musl --prefix "$work"
 )
-curl -fsSL https://raw.githubusercontent.com/nix-community/nix-direnv/3.2.0/direnvrc -o node_modules/.nix-direnv
-echo '856e8d0b5247b9edc88d9377b8333a97a2363cc69abaa7760fb857609d597ebe  node_modules/.nix-direnv' | sha256sum -c -
+curl -fsSL https://raw.githubusercontent.com/nix-community/nix-direnv/4.0.0/direnvrc -o node_modules/.nix-direnv
+echo '0f00bd26cf3a315675b0fa4ba6e32a145360d119cbb73c7cf2bdb744d8c44637  node_modules/.nix-direnv' | sha256sum -c -
+# Keep the guest's Nix at the host's version. Other versions can give a dev shell
+# another store path, which is then lost and evaluated again on every guest start.
+# This is the official static build. Alpine's package is older.
+nix --extra-experimental-features nix-command store cat --store https://cache.nixos.org \
+  /nix/store/kqbdlbqriyd8lid5mjyra4k25vqmn62k-nix-static-x86_64-unknown-linux-musl-2.36.1/bin/nix > node_modules/.nix
+echo 'e320fd1c6cc8335400a75fc2bb022caf0c579d9c0b61381b97fefca4e4d07d25  node_modules/.nix' | sha256sum -c -
+chmod 755 node_modules/.nix
 GONDOLIN_SANDBOX_HELPERS_DIR="$work" gondolin build --config build-config.json --tag pi-dev:nix

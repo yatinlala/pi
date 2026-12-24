@@ -10,7 +10,7 @@ const cacheHome = path.join(os.homedir(), '.cache');
 const root = fs.mkdtempSync(path.join(cacheHome, 'pi-host-store-test-'));
 fs.symlinkSync(path.join(cacheHome, 'gondolin'), path.join(root, 'gondolin'));
 process.env.XDG_CACHE_HOME = root;
-const { boot, reserveDisk } = await import('../extensions/gondolin/machine.ts');
+const { boot, reserveDisk, versionMismatch } = await import('../extensions/gondolin/machine.ts');
 
 const project = path.join(root, 'project');
 fs.mkdirSync(project);
@@ -32,6 +32,21 @@ async function session(command) {
 }
 
 try {
+  const slot = reserveDisk(project);
+  const vm = await boot(project, slot.disk, { mounts: { '/workspace': new RealFSProvider(project) } });
+  const hostPathVariable = process.env.PATH;
+  try {
+    assert.equal(await versionMismatch(vm), undefined);
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'nix'), '#!/bin/sh\necho "nix (Nix) 9.9.9"\n', { mode: 0o755 });
+    process.env.PATH = `${bin}:${hostPathVariable}`;
+    assert.match(await versionMismatch(vm), /host nix \(Nix\) 9\.9\.9, VM nix \(Nix\) [\d.]+\. /);
+  } finally {
+    process.env.PATH = hostPathVariable;
+    await vm.close();
+    slot.release();
+  }
   const built = await session(`
     nix path-info --offline ${hostPath} >&2
     test "$(cat ${hostPath})" = 'host ${root}'
@@ -53,7 +68,7 @@ NIX
   assert.equal(fs.readFileSync(hostPath, 'utf8'), `host ${root}`);
   assert.ok(!fs.existsSync(built));
   await session(`test -f /cache/warm; test ! -e ${built}; test "$(cat ${hostPath})" = 'host ${root}'; nix path-info --offline ${hostPath}`);
-  console.log('PASS: host packages readable and known to Nix, host store unchanged, guest packages discarded, cache kept');
+  console.log('PASS: version mismatch reported, host packages readable and known to Nix, host store unchanged, guest packages discarded, cache kept');
 } finally {
   execFileSync('nix-store', ['--delete', hostPath], { stdio: 'ignore' });
   fs.rmSync(root, { recursive: true });

@@ -4,6 +4,10 @@ chmod 1777 /dev/shm /tmp /var/tmp
 # Normalize image ownership only, never the mounted workspace or config.
 chown -Rh root:root /bin /sbin /lib /usr /var /root
 find /etc -path /etc/gondolin -prune -o -exec chown -h root:root {} +
+# The other Nix commands are the same program under another name.
+for name in build channel collect-garbage copy-closure daemon env hash instantiate prefetch-url shell store; do
+    ln -s nix "/usr/bin/nix-$name"
+done
 chmod 4755 /usr/bin/sudo /usr/bin/seatd-launch
 printf 'Defaults env_keep += "SSL_CERT_FILE CURL_CA_BUNDLE NIX_SSL_CERT_FILE"\npi ALL=(ALL) NOPASSWD: ALL\n' >> /etc/sudoers
 chmod 440 /etc/sudoers

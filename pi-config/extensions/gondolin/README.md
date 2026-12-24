@@ -38,12 +38,23 @@ At start the guest also gets a copy of the host's Nix database, because Nix
 ignores store files that its database does not list. Packages added to the host
 later are used from the next guest start.
 
-Load a project with direnv on the host once, so its packages are on the host and
-nix-direnv protects them from `nix-collect-garbage`. Otherwise the guest downloads
-them on every start. After a host garbage collection, restart running guests.
+Load a project with direnv on the host once, and again after changing its flake, so
+its packages and dev shell are on the host and nix-direnv protects them from
+`nix-collect-garbage`. Otherwise the guest downloads and evaluates them on every start.
+
+`build.sh` pins the guest's Nix. Keep it at the host's version: another version can
+give the dev shell another store path, which the guest then evaluates again on every
+start. Pi warns after the VM starts when its Nix or nix-direnv version differs from the
+host's. Then update the version and hash in `build.sh` and rebuild.
+The first load in a new `/cache` stays slow in a large repository, because Nix reads
+every tracked file through the `/workspace` mount. After a host garbage collection,
+restart running guests.
 
 Guests can read everything in the host store, including copies of other projects'
-sources. Do not put secrets there.
+sources. Do not put secrets there. With nix-direnv 4.0.0 or later on the host,
+`use flake` in a Git repository with a `flake.lock` does not copy the repository there,
+unless the flake uses it as a source (`src = ./.`). Outside Git it copies the whole
+directory, including ignored files such as `.env`.
 
 Guest commands and file RPCs run as `pi` with the workspace owner's UID and
 passwordless guest sudo (`sudo apk add …`). This is for compatibility, not

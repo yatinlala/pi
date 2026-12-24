@@ -4,7 +4,7 @@ import path from "node:path";
 import { ReadonlyProvider, RealFSProvider, type VM } from "@earendil-works/gondolin";
 import { Type } from "typebox";
 import { importClipboardFiles } from "./clipboard.ts";
-import { boot, reserveDisk } from "./machine.ts";
+import { boot, reserveDisk, versionMismatch } from "./machine.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	type BashOperations,
@@ -437,10 +437,23 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		// Boot while the user types: everything that needs the guest waits for it.
-		ensureVm(ctx).catch((error) => {
-			ctx.ui.setStatus("gondolin", ctx.ui.theme.fg("error", "VM: failed"));
-			ctx.ui.notify(`Gondolin VM failed to start: ${error instanceof Error ? error.message : error}`, "error");
-		});
+		ensureVm(ctx).then(
+			async (started) => {
+				// The VM is already usable. Nothing waits for this check.
+				try {
+					const mismatch = await versionMismatch(started);
+					if (mismatch) ctx.ui.notify(mismatch, "warning");
+				} catch (error) {
+					// The VM was stopped or replaced meanwhile: nothing to report.
+					if (vm !== started) return;
+					ctx.ui.notify(`Cannot compare host and VM Nix versions: ${error instanceof Error ? error.message : error}`, "warning");
+				}
+			},
+			(error) => {
+				ctx.ui.setStatus("gondolin", ctx.ui.theme.fg("error", "VM: failed"));
+				ctx.ui.notify(`Gondolin VM failed to start: ${error instanceof Error ? error.message : error}`, "error");
+			},
+		);
 	});
 
 	async function stopVm() {

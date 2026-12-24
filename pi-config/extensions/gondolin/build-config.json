@@ -13,7 +13,6 @@
       "curl",
       "e2fsprogs",
       "e2fsprogs-extra",
-      "nix",
       "nodejs",
       "npm",
       "uv",
@@ -55,6 +54,7 @@
       {"src": "./profile", "dest": "/etc/pi/profile"},
       {"src": "./direnvrc", "dest": "/etc/pi/direnvrc"},
       {"src": "./node_modules/.nix-direnv", "dest": "/etc/pi/nix-direnv"},
+      {"src": "./node_modules/.nix", "dest": "/usr/bin/nix"},
       {"src": "./gitconfig", "dest": "/etc/gitconfig"},
       {"src": "./nix.conf", "dest": "/etc/nix/nix.conf"},
       {"src": "./node_modules/.guest-search", "dest": "/usr/lib/python3.12/site-packages"}

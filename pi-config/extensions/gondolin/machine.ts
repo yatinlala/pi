@@ -1,8 +1,9 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { VM, type VMOptions } from "@earendil-works/gondolin";
 
 const STORAGE = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "pi-gondolin");
@@ -81,6 +82,23 @@ exec /usr/bin/qemu-system-x86_64 "$@" \\
 	}
 }
 
+// Print the versions of Nix and of the nix-direnv that the given direnvrc loads.
+const VERSIONS = 'nix --version; source "$1" >/dev/null 2>&1; echo "nix-direnv ${NIX_DIRENV_VERSION:-not found}"';
+
+/** Describes how the guest's Nix or nix-direnv version differs from the host's, or returns undefined if they match. */
+export async function versionMismatch(vm: VM): Promise<string | undefined> {
+	const direnvrc = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "direnv", "direnvrc");
+	const [host, guest] = await Promise.all([
+		promisify(execFile)("bash", ["-c", VERSIONS, "bash", direnvrc], { cwd: "/", timeout: 10_000 }),
+		vm.exec(["/bin/bash", "-c", VERSIONS, "bash", "/etc/pi/nix-direnv"], { signal: AbortSignal.timeout(10_000) }),
+	]);
+	const guestLines = guest.stdout.trim().split("\n");
+	const differences = host.stdout.trim().split("\n")
+		.flatMap((line, index) => line === guestLines[index] ? [] : [`host ${line}, VM ${guestLines[index]}`]);
+	if (!differences.length) return undefined;
+	return `Host and VM versions differ: ${differences.join("; ")}. Dev shells may load slowly after each VM start. Update the older one: the VM's versions are set in pi-config/extensions/gondolin/build.sh.`;
+}
+
 // The guest's /nix/store is an overlay: host packages below, the guest's own
 // above. The guest layer starts empty on every boot, so it never refers to
 // packages that the host has since removed. Clients, including root, must use
@@ -114,12 +132,15 @@ async function initialize(vm: VM, packages: Buffer) {
 			unset NIX_REMOTE
 			nix store info --store "$store"
 			rm -f /nix/var/nix/daemon-socket/socket
-			nix-daemon --store "$store" </dev/null >/var/log/nix-daemon.log 2>&1 &
+			# Not nix-daemon --store: its worker processes would not get the store, read
+			# "store = daemon" above and connect back to the daemon without end.
+			nix daemon --store "$store" </dev/null >/var/log/nix-daemon.log 2>&1 &
 			for i in $(seq 100); do
 				[ -S /nix/var/nix/daemon-socket/socket ] && break
 				sleep .05
 			done
-			su-exec pi nix store info --store daemon || { cat /var/log/nix-daemon.log >&2; exit 1; }
+			# A real query: nix store info only does a handshake, without a working store.
+			timeout 10 su-exec pi nix path-info --all --store daemon >/dev/null || { cat /var/log/nix-daemon.log >&2; exit 1; }
 		`]);
 		if (setup.exitCode !== 0) throw new Error(`Guest setup failed: ${setup.stderr}`);
 		return vm;
