@@ -623,7 +623,7 @@ describe("ToolExecutionComponent parity", () => {
 		expect(rendered).toContain(theme.fg("toolOutput", error));
 	});
 
-	test("expands a collapsed tool result when clicked", () => {
+	test("shows a hand cursor and expands a collapsed tool result when clicked", () => {
 		const component = new ToolExecutionComponent(
 			"read",
 			"tool-click-expand",
@@ -655,8 +655,12 @@ describe("ToolExecutionComponent parity", () => {
 			ctrl: false,
 			clickCount: 1,
 		};
+		const hover: TuiMouseEvent = { ...event, type: "move", button: "none" };
+		expect(component.handleMouse(hover)?.pointer).toBe("pointer");
+		expect(stripAnsi(component.render(width).join("\n"))).not.toContain("hidden content");
 		expect(component.handleMouse(event)?.handled).toBe(true);
 		expect(stripAnsi(component.render(width).join("\n"))).toContain("hidden content");
+		expect(component.handleMouse(hover)?.pointer).toBe("pointer");
 	});
 
 	test("collapses ordinary read results until expanded", () => {
