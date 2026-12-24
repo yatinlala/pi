@@ -79,7 +79,7 @@ export default function(pi: ExtensionAPI) {
             const connection = AbortSignal.any([signal, silence.signal]);
             try {
                 const res = await post('live', about(), connection);
-                ctx.ui.setStatus('slop', 'Slop: shared');
+                ctx.ui.setStatus('slop', ctx.ui.theme.fg('dim', 'Slop: shared'));
                 let buffer = '';
                 for await (const chunk of res.body!.pipeThrough(new TextDecoderStream())) {
                     watchdog.refresh();
