@@ -389,7 +389,7 @@ export default function (pi: ExtensionAPI) {
 		if (!ctx) return;
 		const theme = ctx.ui.theme;
 		const label = sandboxEnabled ? theme.fg("dim", "VM: on") : theme.fg("warning", "VM: off");
-		ctx.ui.setStatus("gondolin", label + theme.fg("dim", " ·"));
+		ctx.ui.setStatus("gondolin", label);
 	}
 
 	async function startVm(ctx?: ExtensionContext): Promise<VM> {
