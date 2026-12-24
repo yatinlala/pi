@@ -1,7 +1,7 @@
 # Pi development VM
 
-Linux x86-64 host: install Nix, QEMU (including virtio-gpu and qemu-img),
-virtiofsd, sqlite3, e2fsprogs, util-linux, curl, uv and Node. From this directory:
+Linux x86-64 host: install Nix, QEMU (including virtio-gpu), sqlite3, e2fsprogs,
+util-linux, curl, uv and Node. From this directory:
 
 ```sh
 npm ci --ignore-scripts
@@ -29,10 +29,11 @@ to load extension changes. Pi's normal session/resume behavior is unchanged.
 
 ## Nix packages
 
-Guests read the host's `/nix/store` through virtiofsd, which refuses writes. The
-guest's `/nix/store` is an overlayfs: host packages below, packages that the guest
-downloads or builds above. The guest layer is emptied on every start. Do not run
-`nix-collect-garbage` in the guest: it is slow and frees nothing on the host.
+Guests read the host's `/nix/store` through a read-only Gondolin mount. The
+guest's `/nix/store` is an overlayfs: host packages below, packages that the
+guest downloads or builds above. The guest layer is emptied on every start. Do
+not run `nix-collect-garbage` in the guest: it is slow and frees nothing on the
+host.
 
 At start the guest also gets a copy of the host's Nix database, because Nix
 ignores store files that its database does not list. Packages added to the host
@@ -58,9 +59,8 @@ directory, including ignored files such as `.env`.
 
 Guest commands and file RPCs run as `pi` with the workspace owner's UID and
 passwordless guest sudo (`sudo apk add …`). This is for compatibility, not
-isolation. Gondolin 0.14's FUSE mount excludes non-root users, so `build.sh`
-builds its pinned guest helpers with `allow_other` alongside `default_permissions`.
-Read-only providers still reject writes. No host ownership changes are needed.
+isolation. They reach the mounts through virtio-fs; Gondolin's slower fallback,
+sandboxfs, excludes non-root users. No host ownership changes are needed.
 
 Login shells load approved environments via direnv and nix-direnv. Inspect the
 project before `direnv allow`; host approvals are not imported. `/cache/direnv`

@@ -4,10 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { VM, type VMOptions } from "@earendil-works/gondolin";
+import { ReadonlyProvider, RealFSProvider, type VirtualProvider, VM } from "@earendil-works/gondolin";
 
 const STORAGE = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "pi-gondolin");
-const MEMORY = "4G";
 
 // A mounted ext4 disk must never have two writers. Concurrent sessions get
 // distinct slots, reusing the first free one on the next launch.
@@ -37,46 +36,49 @@ function createDisk(disk: string) {
 	}
 }
 
-// Gondolin 0.14 only exposes the root drive. Append a raw virtio disk and
-// a software-only display via its QEMU launcher hook. No host GPU or sockets.
-// Without the clock (rtc) the guest kernel waits 1.2 s for it at every boot.
-//
-// virtiofsd serves the host's Nix store read-only and exits with QEMU. It needs
-// guest memory in a shared file (memfd).
-export async function boot(project: string, disk: string, vfs: VMOptions["vfs"]) {
+// The compiled Pi binary cannot resolve packages on disk.
+process.env.GONDOLIN_NATIVE_BIN ??= path.join(
+	process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent"),
+	"extensions/gondolin/node_modules/@earendil-works/gondolin-native-linux-x64/bin/gondolin",
+);
+
+// Gondolin only exposes the root drive. This launcher adds the disk it is named
+// after, a balloon that returns freed guest memory to the host, and a
+// software-only display. No host GPU or sockets.
+const QEMU = `#!/bin/sh
+exec /usr/bin/qemu-system-x86_64 "$@" \\
+  -drive "file=\${0%.qemu-x86_64},format=raw,if=none,id=cache,discard=unmap" \\
+  -device virtio-blk-device,drive=cache \\
+  -device virtio-balloon-device,free-page-reporting=on \\
+  -global virtio-mmio.force-legacy=false -device virtio-gpu-device -device virtio-mouse-device -device virtio-keyboard-device
+`;
+
+export async function boot(project: string, disk: string, mounts: Record<string, VirtualProvider>) {
 	if (!fs.existsSync(disk)) createDisk(disk);
 	if (!fs.lstatSync(disk).isFile()) throw new Error(`Not a regular guest disk: ${disk}`);
-	const dir = fs.mkdtempSync("/tmp/pi-qemu-");
+	const qemuPath = `${disk}.qemu-x86_64`;
+	// Gondolin checks QEMU's features again whenever this file changes.
+	if (!fs.existsSync(qemuPath) || fs.readFileSync(qemuPath, "utf8") !== QEMU) fs.writeFileSync(qemuPath, QEMU, { mode: 0o700 });
+	const vm = await VM.create({
+		sessionLabel: `pi ${path.basename(project)}`,
+		sandbox: { imagePath: "pi-dev:nix", vmm: "qemu", qemuPath, machineType: "microvm", autoRestart: false },
+		tmpfs: {}, // Keep build scratch space on the disposable disk, not in RAM.
+		memory: "4G",
+		cpus: 4,
+		env: { XDG_CACHE_HOME: "/cache", NIX_SSL_CERT_FILE: "/run/gondolin/ca-certificates.crt" },
+		vfs: { mounts: { ...mounts, "/host/nix/store": new ReadonlyProvider(new RealFSProvider("/nix/store")) } },
+	});
+	return initialize(vm, copyNixDatabase());
+}
+
+// Nix ignores store files that its database does not list. A running host keeps
+// changing its database, so the guest gets a copy.
+function copyNixDatabase(): Buffer {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-nix-db-"));
 	try {
-		// Keep host paths out of shell and QEMU option syntax.
-		fs.symlinkSync(disk, path.join(dir, "disk"));
-		// Nix ignores store files that its database does not list. A running host
-		// keeps changing its database, so the guest gets a copy.
-		const packages = path.join(dir, "db.sqlite");
-		execFileSync("sqlite3", ["-cmd", ".timeout 5000", "file:/nix/var/nix/db/db.sqlite?mode=ro", `VACUUM INTO '${packages}'`]);
-		const qemuPath = path.join(dir, "qemu-system-x86_64");
-		fs.writeFileSync(qemuPath, `#!/bin/sh
-/usr/lib/virtiofsd --socket-path ${dir}/store.sock --shared-dir /nix/store --readonly --cache always </dev/null >${dir}/virtiofsd.log 2>&1 &
-for i in $(seq 100); do [ -S ${dir}/store.sock ] && break; sleep .02; done
-exec /usr/bin/qemu-system-x86_64 "$@" \\
-  -drive file=${dir}/disk,format=raw,if=none,id=cache,discard=unmap \\
-  -device virtio-blk-device,drive=cache \\
-  -object memory-backend-memfd,id=mem,share=on,size=${MEMORY} -machine memory-backend=mem \\
-  -chardev socket,id=store,path=${dir}/store.sock -device vhost-user-fs-device,chardev=store,tag=host-store \\
-  -machine rtc=on \\
-  -global virtio-mmio.force-legacy=false -device virtio-gpu-device -device virtio-mouse-device -device virtio-keyboard-device
-`, { mode: 0o700 });
-		const vm = await VM.create({
-			sessionLabel: `pi ${path.basename(project)}`,
-			sandbox: { imagePath: "pi-dev:nix", qemuPath, machineType: "microvm", autoRestart: false },
-			rootfs: { mode: "cow", size: "16G" },
-			tmpfs: {}, // Keep build scratch space on the disposable disk, not in RAM.
-			memory: MEMORY,
-			cpus: 4,
-			env: { XDG_CACHE_HOME: "/cache", NIX_SSL_CERT_FILE: "/run/gondolin/ca-certificates.crt" },
-			vfs,
-		});
-		return await initialize(vm, fs.readFileSync(packages));
+		const copy = path.join(dir, "db.sqlite");
+		execFileSync("sqlite3", ["-cmd", ".timeout 5000", "file:/nix/var/nix/db/db.sqlite?mode=ro", `VACUUM INTO '${copy}'`]);
+		return fs.readFileSync(copy);
 	} finally {
 		fs.rmSync(dir, { recursive: true });
 	}
@@ -111,11 +113,9 @@ async function initialize(vm: VM, packages: Buffer) {
 		const setup = await vm.exec(["/usr/bin/sudo", "-n", "/bin/sh", "-ec", `
 			mount -o discard /dev/vdb /mnt
 			rm -rf /mnt/nix /mnt/upper /mnt/work
-			mkdir -p /mnt/nix/store /mnt/upper /mnt/work /mnt/cache /nix /cache /host/nix/store /host/nix/var/nix/db
+			mkdir -p /mnt/nix/store /mnt/upper /mnt/work /mnt/cache /nix /cache /host/nix/var/nix/db
 			mv /tmp/db.sqlite /tmp/schema /host/nix/var/nix/db/
 			modprobe overlay
-			modprobe virtiofs
-			mount -t virtiofs -o ro host-store /host/nix/store
 			mount --bind /mnt/nix /nix
 			mount -t overlay overlay -o lowerdir=/host/nix/store,upperdir=/mnt/upper,workdir=/mnt/work /nix/store
 			printf 'store = daemon\\nextra-experimental-features = local-overlay-store read-only-local-store\\n' >> /etc/nix/nix.conf
@@ -130,7 +130,6 @@ async function initialize(vm: VM, packages: Buffer) {
 			done
 			export NIX_SSL_CERT_FILE=/run/gondolin/ca-certificates.crt
 			unset NIX_REMOTE
-			nix store info --store "$store"
 			rm -f /nix/var/nix/daemon-socket/socket
 			# Not nix-daemon --store: its worker processes would not get the store, read
 			# "store = daemon" above and connect back to the daemon without end.

@@ -402,7 +402,7 @@ export default function (pi: ExtensionAPI) {
 			...(configSource ? { [GUEST_CONFIG]: new ReadonlyProvider(new RealFSProvider(configSource)) } : {}),
 		};
 		storage ??= reserveDisk(localCwd);
-		const created = await boot(localCwd, storage.disk, { mounts });
+		const created = await boot(localCwd, storage.disk, mounts);
 		vm = created;
 		showVmStatus(ctx);
 		ctx?.ui.notify(`Gondolin VM ready. ${localCwd} is mounted at ${GUEST_WORKSPACE}.`, "info");

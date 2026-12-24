@@ -6,7 +6,8 @@ import { stripTypeScriptTypes } from 'node:module';
 const { VM, ReadonlyProvider, RealFSProvider } = await import('../extensions/gondolin/node_modules/@earendil-works/gondolin/dist/src/index.js');
 const pkg = fs.realpathSync(process.argv[2]);
 stripTypeScriptTypes(fs.readFileSync(new URL('../extensions/gondolin/index.ts', import.meta.url), 'utf8'));
-const vm = await VM.create({ sessionLabel: 'pi-readonly-mount-test', vfs: { mounts: {
+const vm = await VM.create({ sessionLabel: 'pi-readonly-mount-test', sandbox: { imagePath: 'pi-dev:nix', vmm: 'qemu' }, vfs: { mounts: {
+  '/workspace': new RealFSProvider(pkg),
   '/opt/pi': new ReadonlyProvider(new RealFSProvider(pkg)),
 } } });
 try {

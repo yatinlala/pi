@@ -7,7 +7,6 @@
     "kernelImage": "vmlinuz-virt",
     "rootfsPackages": [
       "linux-virt",
-      "rng-tools",
       "bash",
       "ca-certificates",
       "curl",
@@ -45,7 +44,8 @@
     "krunfwVersion": "v5.2.1"
   },
   "rootfs": {
-    "label": "gondolin-root"
+    "label": "gondolin-root",
+    "sizeMb": 16384
   },
   "init": {"rootfsInitExtra": "./init.sh"},
   "postBuild": {

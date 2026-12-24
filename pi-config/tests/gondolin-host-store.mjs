@@ -20,7 +20,7 @@ const hostPath = execFileSync('nix-store', ['--add', file], { encoding: 'utf8' }
 
 async function session(command) {
   const slot = reserveDisk(project);
-  const vm = await boot(project, slot.disk, { mounts: { '/workspace': new RealFSProvider(project) } });
+  const vm = await boot(project, slot.disk, { '/workspace': new RealFSProvider(project) });
   try {
     const result = await vm.exec(['/bin/bash', '-lec', command], { cwd: '/workspace' });
     assert.equal(result.exitCode, 0, result.stderr + result.stdout);
@@ -33,7 +33,7 @@ async function session(command) {
 
 try {
   const slot = reserveDisk(project);
-  const vm = await boot(project, slot.disk, { mounts: { '/workspace': new RealFSProvider(project) } });
+  const vm = await boot(project, slot.disk, { '/workspace': new RealFSProvider(project) });
   const hostPathVariable = process.env.PATH;
   try {
     assert.equal(await versionMismatch(vm), undefined);

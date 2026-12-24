@@ -20,10 +20,10 @@ async function session(...commands) {
     const other = reserveDisk(project);
     assert.notEqual(other.disk, slot.disk);
     other.release();
-    const vm = await boot(project, slot.disk, { mounts: {
+    const vm = await boot(project, slot.disk, {
       '/workspace': new RealFSProvider(project),
       '/pi-config': new ReadonlyProvider(new RealFSProvider(project)),
-    } });
+    });
     try {
       await vm.fs.writeFile('/tmp/owned', 'test');
       let output;

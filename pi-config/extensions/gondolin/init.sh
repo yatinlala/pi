@@ -1,9 +1,6 @@
 # Appended to Gondolin init after the VFS mounts, before sandboxd starts.
 # Alpine APKs are extracted without install scripts, as the image builder.
 chmod 1777 /dev/shm /tmp /var/tmp
-# Normalize image ownership only, never the mounted workspace or config.
-chown -Rh root:root /bin /sbin /lib /usr /var /root
-find /etc -path /etc/gondolin -prune -o -exec chown -h root:root {} +
 # The other Nix commands are the same program under another name.
 for name in build channel collect-garbage copy-closure daemon env hash instantiate prefetch-url shell store; do
     ln -s nix "/usr/bin/nix-$name"
@@ -25,11 +22,8 @@ chown -Rh pi:pi "$XDG_RUNTIME_DIR" "$HOME"
 chmod 755 /usr/local/bin/desktop
 dbus-uuidgen --ensure=/etc/machine-id
 
-# Gondolin runs resize2fs as its first RPC on a resized COW disk.
-mkdir /run/boot-bin
-printf '%s\n' '#!/bin/sh' 'exec sudo -n /usr/sbin/resize2fs "$@"' > /run/boot-bin/resize2fs
-chmod 755 /run/boot-bin/resize2fs
-export PATH=/run/boot-bin:$PATH
+# Return freed memory to the host.
+modprobe virtio_balloon
 
 # Drop privileges at the RPC boundary, including file I/O and PTY sessions.
 # sandboxd needs to set the guest clock on resume.
