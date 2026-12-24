@@ -10,7 +10,6 @@ const root = fs.mkdtempSync(path.join(cacheHome, 'pi-machine-test-'));
 fs.symlinkSync(path.join(cacheHome, 'gondolin'), path.join(root, 'gondolin'));
 process.env.XDG_CACHE_HOME = root;
 const { boot, reserveDisk } = await import('../extensions/gondolin/machine.ts');
-const { sharedDisk } = await import('../extensions/gondolin/shared-store.ts');
 
 const project = path.join(root, 'project');
 fs.mkdirSync(project);
@@ -24,7 +23,7 @@ async function session(...commands) {
     const vm = await boot(project, slot.disk, { mounts: {
       '/workspace': new RealFSProvider(project),
       '/pi-config': new ReadonlyProvider(new RealFSProvider(project)),
-    } }, await sharedDisk());
+    } });
     try {
       await vm.fs.writeFile('/tmp/owned', 'test');
       let output;
@@ -103,10 +102,9 @@ NIX
     test -z "$PROBE"
     test ! -d .direnv
     test -f /cache/warm
-    nix path-info --offline ${output} > /dev/null
-    cat ${output}
-  `), 'passed');
-  console.log('PASS: non-root RPC, sudo, direnv, sandboxed build, Hyprland, exclusive slots, warm store and fresh root');
+    test ! -e ${output}
+  `), '');
+  console.log('PASS: non-root RPC, sudo, direnv, sandboxed build, Hyprland, exclusive slots, warm cache, fresh store and fresh root');
 } finally {
   fs.rmSync(root, { recursive: true });
 }

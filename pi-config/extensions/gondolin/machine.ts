@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { VM, type VMOptions } from "@earendil-works/gondolin";
 
-export const STORAGE = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "pi-gondolin");
+const STORAGE = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "pi-gondolin");
+const MEMORY = "4G";
 
 // A mounted ext4 disk must never have two writers. Concurrent sessions get
 // distinct slots, reusing the first free one on the next launch.
@@ -39,25 +40,28 @@ function createDisk(disk: string) {
 // a software-only display via its QEMU launcher hook. No host GPU or sockets.
 // Without the clock (rtc) the guest kernel waits 1.2 s for it at every boot.
 //
-// With a shared store, its disk is attached read-only by QEMU and becomes the
-// lower layer of the guest's /nix/store. Without one, the guest gets a plain
-// store on its own disk: that is also how the shared disk itself is filled.
-export async function boot(project: string, disk: string, vfs: VMOptions["vfs"], shared?: string) {
+// virtiofsd serves the host's Nix store read-only and exits with QEMU. It needs
+// guest memory in a shared file (memfd).
+export async function boot(project: string, disk: string, vfs: VMOptions["vfs"]) {
 	if (!fs.existsSync(disk)) createDisk(disk);
 	if (!fs.lstatSync(disk).isFile()) throw new Error(`Not a regular guest disk: ${disk}`);
 	const dir = fs.mkdtempSync("/tmp/pi-qemu-");
 	try {
 		// Keep host paths out of shell and QEMU option syntax.
 		fs.symlinkSync(disk, path.join(dir, "disk"));
-		if (shared) fs.symlinkSync(shared, path.join(dir, "shared"));
-		const sharedDrive = shared
-			? `-drive file=${dir}/shared,format=raw,if=none,id=shared,readonly=on -device virtio-blk-device,drive=shared,serial=pi-shared`
-			: "";
+		// Nix ignores store files that its database does not list. A running host
+		// keeps changing its database, so the guest gets a copy.
+		const packages = path.join(dir, "db.sqlite");
+		execFileSync("sqlite3", ["-cmd", ".timeout 5000", "file:/nix/var/nix/db/db.sqlite?mode=ro", `VACUUM INTO '${packages}'`]);
 		const qemuPath = path.join(dir, "qemu-system-x86_64");
 		fs.writeFileSync(qemuPath, `#!/bin/sh
+/usr/lib/virtiofsd --socket-path ${dir}/store.sock --shared-dir /nix/store --readonly --cache always </dev/null >${dir}/virtiofsd.log 2>&1 &
+for i in $(seq 100); do [ -S ${dir}/store.sock ] && break; sleep .02; done
 exec /usr/bin/qemu-system-x86_64 "$@" \\
   -drive file=${dir}/disk,format=raw,if=none,id=cache,discard=unmap \\
-  -device virtio-blk-device,drive=cache,serial=pi-cache ${sharedDrive} \\
+  -device virtio-blk-device,drive=cache \\
+  -object memory-backend-memfd,id=mem,share=on,size=${MEMORY} -machine memory-backend=mem \\
+  -chardev socket,id=store,path=${dir}/store.sock -device vhost-user-fs-device,chardev=store,tag=host-store \\
   -machine rtc=on \\
   -global virtio-mmio.force-legacy=false -device virtio-gpu-device -device virtio-mouse-device -device virtio-keyboard-device
 `, { mode: 0o700 });
@@ -66,42 +70,38 @@ exec /usr/bin/qemu-system-x86_64 "$@" \\
 			sandbox: { imagePath: "pi-dev:nix", qemuPath, machineType: "microvm", autoRestart: false },
 			rootfs: { mode: "cow", size: "16G" },
 			tmpfs: {}, // Keep build scratch space on the disposable disk, not in RAM.
-			memory: "4G",
+			memory: MEMORY,
 			cpus: 4,
 			env: { XDG_CACHE_HOME: "/cache", NIX_SSL_CERT_FILE: "/run/gondolin/ca-certificates.crt" },
 			vfs,
 		});
-		return await initialize(vm, shared !== undefined);
+		return await initialize(vm, fs.readFileSync(packages));
 	} finally {
 		fs.rmSync(dir, { recursive: true });
 	}
 }
 
-// Nix tracks which layer owns each path but leaves the mount to us. Clients,
-// including root, must use the daemon: opening /nix as a plain local store
-// would bypass the layering.
-const OVERLAY_SETUP = `
-			modprobe overlay
-			mkdir -p /shared /mnt/upper /mnt/work /nix/store
-			mount -o ro,noload "$(disk pi-shared)" /shared
-			mount -t overlay overlay -o lowerdir=/shared/nix/store,upperdir=/mnt/upper,workdir=/mnt/work /nix/store
-			printf 'store = daemon\\nextra-experimental-features = local-overlay-store read-only-local-store\\n' >> /etc/nix/nix.conf
-			# Nix removes duplicates directly from the upper layer. Drop stale entries.
-			printf '#!/bin/sh\\nexec /bin/mount -o remount "$1"\\n' > /usr/local/bin/remount-store
-			chmod 755 /usr/local/bin/remount-store
-			store='local-overlay://?lower-store=/shared%3Fread-only%3Dtrue&upper-layer=/mnt/upper&remount-hook=/usr/local/bin/remount-store'
-`;
-
-async function initialize(vm: VM, shared: boolean) {
+// The guest's /nix/store is an overlay: host packages below, the guest's own
+// above. The guest layer starts empty on every boot, so it never refers to
+// packages that the host has since removed. Clients, including root, must use
+// the daemon: opening /nix as a plain local store would bypass the layering.
+async function initialize(vm: VM, packages: Buffer) {
 	try {
+		await vm.fs.writeFile("/tmp/db.sqlite", packages);
+		await vm.fs.writeFile("/tmp/schema", fs.readFileSync("/nix/var/nix/db/schema"));
 		// Gondolin extracts APKs without running pre-install scripts or OpenRC.
 		const setup = await vm.exec(["/usr/bin/sudo", "-n", "/bin/sh", "-ec", `
-			disk() { for d in /sys/block/vd*; do [ "$(cat $d/serial)" != "$1" ] || echo /dev/\${d##*/}; done; }
-			mount -o discard "$(disk pi-cache)" /mnt
-			mkdir -p /mnt/nix /mnt/cache /nix /cache
+			mount -o discard /dev/vdb /mnt
+			rm -rf /mnt/nix /mnt/upper /mnt/work
+			mkdir -p /mnt/nix/store /mnt/upper /mnt/work /mnt/cache /nix /cache /host/nix/store /host/nix/var/nix/db
+			mv /tmp/db.sqlite /tmp/schema /host/nix/var/nix/db/
+			modprobe overlay
+			modprobe virtiofs
+			mount -t virtiofs -o ro host-store /host/nix/store
 			mount --bind /mnt/nix /nix
-			store=local
-			${shared ? OVERLAY_SETUP : ""}
+			mount -t overlay overlay -o lowerdir=/host/nix/store,upperdir=/mnt/upper,workdir=/mnt/work /nix/store
+			printf 'store = daemon\\nextra-experimental-features = local-overlay-store read-only-local-store\\n' >> /etc/nix/nix.conf
+			store='local-overlay://?lower-store=/host%3Fread-only%3Dtrue&upper-layer=/mnt/upper'
 			mount --bind /mnt/cache /cache
 			chown pi:pi /cache
 			su-exec pi mkdir -p /cache/direnv/data

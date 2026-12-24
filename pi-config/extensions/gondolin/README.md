@@ -1,13 +1,13 @@
 # Pi development VM
 
-Linux x86-64 host: install QEMU (including virtio-gpu and qemu-img), e2fsprogs,
-util-linux, curl, uv and Node. From this directory:
+Linux x86-64 host: install Nix, QEMU (including virtio-gpu and qemu-img),
+virtiofsd, sqlite3, e2fsprogs, util-linux, curl, uv and Node. From this directory:
 
 ```sh
 npm ci --ignore-scripts
 npm run build
 node ../../tests/gondolin-vm.mjs
-node ../../tests/gondolin-shared-store.mjs
+node ../../tests/gondolin-host-store.mjs
 ```
 
 Rebuild after changing image packages, guest scripts or build inputs. Restart Pi or `/reload`
@@ -18,34 +18,32 @@ to load extension changes. Pi's normal session/resume behavior is unchanged.
 - `web_search(query, count?)` always runs in the guest. Search dependencies are
   installed at image build time, not on first use. Default 5 results, maximum 10.
 - `/vm` shows the active guest and disk. `/vm shell` attaches; `exit` returns to Pi.
-- `/vm reset` (agent: `vm_reset`) replaces the guest, keeping `/workspace`,
-  `/nix` and `/cache`. `/vm clean` also discards **this slot's** caches after confirmation.
+- `/vm reset` (agent: `vm_reset`) replaces the guest, keeping `/workspace`
+  and `/cache`. `/vm clean` also discards **this slot's** `/cache` after confirmation.
 - `/workspace` writes through to the launch directory. Launch in the project,
   not your home directory. Pi config and runtime mounts are read-only.
-- `/nix` and `/cache` are on a sparse 32 GiB guest disk under
+- `/cache` and the guest's own packages are on a sparse 32 GiB guest disk under
   `$XDG_CACHE_HOME/pi-gondolin/projects` (default `~/.cache/pi-gondolin`). A
   canonical project path selects a pool; overlapping sessions use separate disks.
-  Stop Pi before removing unused disks. The host Nix store is never mounted.
-- `/vm update` adds packages that projects fetched to the shared package disk,
-  restarts this VM and removes its duplicate packages.
+  Stop Pi before removing unused disks.
 
-## Shared packages
+## Nix packages
 
-`pi-gondolin/shared.ext4` holds cache.nixos.org packages for all projects. QEMU
-attaches it read-only, so guest root cannot change it. The guest's `/nix/store`
-is an overlayfs: the shared disk below, the project's own packages above. Nix's
-experimental `local-overlay-store` tracks which layer has each package.
+Guests read the host's `/nix/store` through virtiofsd, which refuses writes. The
+guest's `/nix/store` is an overlayfs: host packages below, packages that the guest
+downloads or builds above. The guest layer is emptied on every start. Do not run
+`nix-collect-garbage` in the guest: it is slow and frees nothing on the host.
 
-When a VM stops, the names of its own packages are saved next to its disk.
-`/vm update` boots a VM without project files on a copy of the shared disk,
-downloads those packages from cache.nixos.org with signature checks, then renames
-the copy into place. Other running VMs keep the old disk until they restart.
-Packages that cache.nixos.org does not have stay on the project disk.
+At start the guest also gets a copy of the host's Nix database, because Nix
+ignores store files that its database does not list. Packages added to the host
+later are used from the next guest start.
 
-The update then runs `nix store optimise` in the current project to remove
-packages that the shared disk now has. Run it in other projects to do the same.
-Never remove packages from the shared disk: project disks refer to them. To start
-over, stop Pi and delete all of `pi-gondolin`.
+Load a project with direnv on the host once, so its packages are on the host and
+nix-direnv protects them from `nix-collect-garbage`. Otherwise the guest downloads
+them on every start. After a host garbage collection, restart running guests.
+
+Guests can read everything in the host store, including copies of other projects'
+sources. Do not put secrets there.
 
 Guest commands and file RPCs run as `pi` with the workspace owner's UID and
 passwordless guest sudo (`sudo apk add …`). This is for compatibility, not

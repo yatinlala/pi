@@ -5,7 +5,6 @@ import { ReadonlyProvider, RealFSProvider, type VM } from "@earendil-works/gondo
 import { Type } from "typebox";
 import { importClipboardFiles } from "./clipboard.ts";
 import { boot, reserveDisk } from "./machine.ts";
-import { recordPackages, sharedDisk, updateSharedDisk } from "./shared-store.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	type BashOperations,
@@ -403,7 +402,7 @@ export default function (pi: ExtensionAPI) {
 			...(configSource ? { [GUEST_CONFIG]: new ReadonlyProvider(new RealFSProvider(configSource)) } : {}),
 		};
 		storage ??= reserveDisk(localCwd);
-		const created = await boot(localCwd, storage.disk, { mounts }, await sharedDisk());
+		const created = await boot(localCwd, storage.disk, { mounts });
 		vm = created;
 		showVmStatus(ctx);
 		ctx?.ui.notify(`Gondolin VM ready. ${localCwd} is mounted at ${GUEST_WORKSPACE}.`, "info");
@@ -452,7 +451,6 @@ export default function (pi: ExtensionAPI) {
 			if (!active.getHostPid()) return;
 			const result = await active.exec(["/bin/sync"], { signal: AbortSignal.timeout(5000) });
 			if (result.exitCode !== 0) throw new Error(`Guest sync failed: ${result.stderr}`);
-			if (storage) await recordPackages(active, storage.disk);
 		} finally {
 			await active.close();
 		}
@@ -478,7 +476,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "vm_reset",
 		label: "Reset VM",
-		description: "Restart the disposable guest. Stops all guest processes and discards guest changes except /workspace, /nix and /cache. Run alone.",
+		description: "Restart the disposable guest. Stops all guest processes and discards guest changes except /workspace and /cache. Run alone.",
 		parameters: Type.Object({}),
 		executionMode: "sequential",
 		async execute(_id, _params, _signal, _onUpdate, ctx) {
@@ -534,7 +532,7 @@ except DDGSException as error:
 	});
 
 	pi.registerCommand("vm", {
-		description: "Guest status and controls: /vm [on|off|status|shell|reset|clean|update] (off runs standard tools on host)",
+		description: "Guest status and controls: /vm [on|off|status|shell|reset|clean] (off runs standard tools on host)",
 		handler: async (args, ctx) => {
 			const action = args.trim().toLowerCase() || "status";
 			if (action !== "status" && !ctx.isIdle()) throw new Error("Wait for the agent to finish first.");
@@ -553,22 +551,10 @@ except DDGSException as error:
 				return;
 			}
 			if (action === "reset" || action === "clean") {
-				if (action === "clean" && !(await ctx.ui.confirm("Discard this VM’s /nix and /cache?", localCwd))) return;
+				if (action === "clean" && !(await ctx.ui.confirm("Discard this VM’s /cache?", localCwd))) return;
 				return resetVm(ctx, action === "clean");
 			}
 			const activeVm = await ensureVm(ctx);
-			if (action === "update") {
-				if (storage) await recordPackages(activeVm, storage.disk);
-				ctx.ui.notify("Updating the shared package disk. This VM restarts when it is ready.", "info");
-				await updateSharedDisk();
-				// Duplicates can only be removed once this VM uses the new disk.
-				await stopVm();
-				const updatedVm = await ensureVm(ctx);
-				const result = await updatedVm.exec(["/bin/bash", "-lc", "nix store optimise"]);
-				if (result.exitCode !== 0) throw new Error(`Shared disk updated, but removing duplicates failed: ${result.stderr}`);
-				ctx.ui.notify("Shared package disk updated. Other VMs use it from their next start.", "info");
-				return;
-			}
 			if (action === "shell") {
 				if (ctx.mode !== "tui") throw new Error("/vm shell requires interactive Pi.");
 				await ctx.ui.custom<void>(async (tui, _theme, _kb, done) => {
@@ -584,7 +570,7 @@ except DDGSException as error:
 				});
 				return;
 			}
-			if (action !== "status") throw new Error("Usage: /vm [on|off|status|shell|reset|clean|update]");
+			if (action !== "status") throw new Error("Usage: /vm [on|off|status|shell|reset|clean]");
 			const usage = await activeVm.exec("echo CPUs: $(nproc); free -h; df -h / /nix");
 			if (usage.exitCode !== 0) throw new Error(usage.stderr);
 			ctx.ui.notify(
@@ -718,7 +704,7 @@ except DDGSException as error:
 			return guestLocation ? `<location>${guestLocation}</location>` : tag;
 		});
 		return {
-			systemPrompt: `${guestPrompt.replaceAll(piSource, GUEST_PI)}\n\nYou run as pi with passwordless guest sudo (sudo apk add), Nix flakes and nix-direnv. Inspect .envrc and its dependencies before direnv allow. Approved environments load automatically in login shells. /nix and /cache (XDG_CACHE_HOME) persist per project. Install test tools in the guest. For host deployment, verify the packaged build, not just the development shell. Run desktop --help for isolated Hyprland GUI testing, screenshots and input. ${GUEST_CONFIG} is read-only. Sandbox writes cannot be approved or bypassed. Prefer host_edit for straightforward edits to existing Pi config files. Use host_bash when a shell command is a better fit, targeting the host config path explicitly. Both require user approval for every invocation. Never make the mount writable. Host config mount source: ${configSource ?? "not mounted"}.`,
+			systemPrompt: `${guestPrompt.replaceAll(piSource, GUEST_PI)}\n\nYou run as pi with passwordless guest sudo (sudo apk add), Nix flakes and nix-direnv. Inspect .envrc and its dependencies before direnv allow. Approved environments load automatically in login shells. /nix has the host's packages; packages you add there last until the guest restarts, so nix-collect-garbage is unnecessary. /cache (XDG_CACHE_HOME) persists per project. Install test tools in the guest. For host deployment, verify the packaged build, not just the development shell. Run desktop --help for isolated Hyprland GUI testing, screenshots and input. ${GUEST_CONFIG} is read-only. Sandbox writes cannot be approved or bypassed. Prefer host_edit for straightforward edits to existing Pi config files. Use host_bash when a shell command is a better fit, targeting the host config path explicitly. Both require user approval for every invocation. Never make the mount writable. Host config mount source: ${configSource ?? "not mounted"}.`,
 		};
 	});
 }
