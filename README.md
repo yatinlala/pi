@@ -11,6 +11,9 @@ Upon updating an extension, you are not required to rebuild. If an extension has
 `./build.sh --link` to build and link `./pi-config/` to `~/.config/pi`
 `./build.sh --no-disk-code` to build w/o embedded extensions
 
+> [!NOTE]  
+> The agent sandbox is easily escapable. Fixes are being tracked in [TODO.md](TODO.md)
+
 ---
 
 <p align="center">
