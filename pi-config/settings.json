@@ -13,8 +13,5 @@
     "claude-code/haiku"
   ],
   "hideThinkingBlock": true,
-  "extensions": [
-    "-builtin:llama.cpp"
-  ],
   "radiusIntroShown": true
 }

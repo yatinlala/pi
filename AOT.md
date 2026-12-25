@@ -54,5 +54,4 @@ itself. With `--no-disk-code`, edited extensions need a rebuild.
 
 Set `PI_VIM_EXTENSION` to override the Vim source path at build time. The
 Gondolin vendored VFS modules are explicit entry points because its runtime
-loader rewrites require paths. The llama broker is an external Node process that
-runs from the extension's directory.
+loader rewrites require paths.
