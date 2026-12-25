@@ -5,11 +5,13 @@
  * user approves that exact invocation. Non-interactive sessions fail closed.
  */
 
-import { closeSync, constants, fstatSync, ftruncateSync, openSync, readSync, realpathSync, writeSync, type BigIntStats } from "node:fs";
+import { constants, realpathSync } from "node:fs";
+import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { createBashTool, createEditToolDefinition, generateUnifiedPatch, type EditToolInput, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
-import { matchesKey, ScrollView, Text, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { createBashTool, createEditToolDefinition, type EditOperations, type ExtensionAPI, type ExtensionContext, generateDiffString, generateUnifiedPatch, getAgentDir, type Theme } from "@earendil-works/pi-coding-agent";
+import { matchesKey, ScrollView, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { diffRows } from "./compact-tool-calls.ts";
 
 const segmenter = new Intl.Segmenter();
 const purposeField = Type.Optional(Type.String({
@@ -28,6 +30,22 @@ function displayPatch(patch: string): string {
 	// Expand tabs for readability, but keep other controls and literal escapes distinguishable.
 	return escapeControls(patch.replaceAll("\\", "\\\\").replaceAll("\t", "    "))
 		.replaceAll("\n\\\\ No newline at end of file", "\n\\ No newline at end of file");
+}
+
+/** Break a line at the width without dropping spaces, as `wrapTextWithAnsi` does. */
+function wrap(line: string, width: number): string[] {
+	const parts = [""];
+	let columns = 0;
+	for (const { segment } of segmenter.segment(line)) {
+		const size = visibleWidth(segment);
+		if (columns + size > width && columns > 0) {
+			parts.push("");
+			columns = 0;
+		}
+		parts[parts.length - 1] += segment;
+		columns += size;
+	}
+	return parts;
 }
 
 function commandRows(command: string, width: number, theme: Theme): string[] {
@@ -59,27 +77,17 @@ function commandRows(command: string, width: number, theme: Theme): string[] {
 		} else if (line !== "\\ No newline at end of file") {
 			oldLeft = newLeft = 0;
 		}
-		let row = "  ";
-		let columns = 2;
-		for (const { segment } of segmenter.segment(line)) {
-			const size = visibleWidth(segment);
-			if (columns + size > width && columns > 2) {
-				rows.push(style(row));
-				row = "↪ ";
-				columns = 2;
-			}
-			row += segment;
-			columns += size;
-		}
-		rows.push(style(row));
+		rows.push(...wrap(line, width - 2).map((part, index) => style((index ? "↪ " : "  ") + part)));
 	}
 	return rows;
 }
 
 async function reviewHostChange(pi: ExtensionAPI, ctx: ExtensionContext, review: {
 	title: string; warning: string; target: string; preview: string; rowLabel: string; description?: string;
+	/** Shown in the TUI in place of `preview`, which goes to remote clients. */
+	diff?: string;
 }, signal?: AbortSignal) {
-	const { title, warning, target, preview, rowLabel, description } = review;
+	const { title, warning, target, preview, rowLabel, description, diff } = review;
 	const summary = escapeControls(description?.replace(/\s+/gu, " ").trim() ?? "");
 	const intent = summary ? `Intent: ${summary}` : undefined;
 	if (signal?.aborted) return false;
@@ -95,7 +103,7 @@ async function reviewHostChange(pi: ExtensionAPI, ctx: ExtensionContext, review:
 		const content = {
 			render(width: number) {
 				if (width !== cachedWidth) {
-					rows = commandRows(preview, width, theme);
+					rows = diff === undefined ? commandRows(preview, width, theme) : diffRows(diff.split("\n"), width, theme, wrap);
 					cachedWidth = width;
 				}
 				return rows;
@@ -204,143 +212,60 @@ export default function (pi: ExtensionAPI) {
 	registerHostEdit(pi);
 }
 
-const guestConfig = "/pi-config";
-const maxEditBytes = 256 * 1024;
-
-function configRoot(): string {
-	const dir = process.env.PI_CODING_AGENT_DIR;
-	if (!dir) throw new Error("host_edit requires a configured Pi config mount");
-	// Match Gondolin's mount: a stowed extensions directory can live in the dotfiles checkout.
-	try {
-		return path.dirname(realpathSync(path.join(dir, "extensions")));
-	} catch {
-		return realpathSync(dir);
-	}
+/** The real host path of `input`. The guest sees the Pi config directory at /pi-config. */
+function hostFile(input: string): string {
+	if (!input.startsWith("/pi-config/")) return realpathSync(path.resolve(input));
+	// Match Gondolin's mount: a linked extensions directory can be in a dotfiles checkout.
+	const config = path.dirname(realpathSync(path.join(getAgentDir(), "extensions")));
+	return realpathSync(path.join(config, input.slice("/pi-config/".length)));
 }
 
-function resolveConfigFile(root: string, input: string): string {
-	const file = input.startsWith(`${guestConfig}/`)
-		? path.resolve(root, input.slice(guestConfig.length + 1))
-		: path.resolve(root, input);
-	const relative = path.relative(root, file);
-	if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ||
-		relative.split(path.sep).some((part) => part === ".git" || part === "node_modules" || part === "sessions") ||
-		realpathSync(file) !== file) {
-		throw new Error("host_edit requires a regular, non-symlink file inside the Pi config directory");
-	}
-	return file;
-}
-
-function sameVersion(a: BigIntStats, b: BigIntStats): boolean {
-	return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
-}
-
-function snapshot(fd: number) {
-	const stat = fstatSync(fd, { bigint: true });
-	if (!stat.isFile() || stat.nlink !== 1n || stat.size > BigInt(maxEditBytes)) {
-		throw new Error("host_edit requires a regular, single-link text file no larger than 256 KiB");
-	}
-	const bytes = Buffer.alloc(Number(stat.size));
-	let offset = 0;
-	while (offset < bytes.length) {
-		const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
-		if (count === 0) break;
-		offset += count;
-	}
-	if (offset !== bytes.length || !sameVersion(stat, fstatSync(fd, { bigint: true }))) {
-		throw new Error("Host file changed while being read; retry to review the current file");
-	}
-	return { stat, bytes };
-}
-
-function replaceExactly(original: string, edits: EditToolInput["edits"]): string {
-	if (!edits.length) throw new Error("host_edit requires at least one replacement");
-	const ranges = edits.map(({ oldText, newText }, i) => {
-		const start = original.indexOf(oldText);
-		if (!oldText || start < 0 || original.indexOf(oldText, start + 1) >= 0) {
-			throw new Error(`Replacement ${i + 1}: oldText must match the original file exactly once`);
-		}
-		return { start, end: start + oldText.length, newText };
-	}).sort((a, b) => a.start - b.start);
-	let end = 0;
-	let result = "";
-	for (const range of ranges) {
-		if (range.start < end) throw new Error("host_edit replacements must not overlap");
-		result += original.slice(end, range.start) + range.newText;
-		end = range.end;
-	}
-	return result + original.slice(end);
-}
-
+/** Pi's edit tool on the host. Its write step first shows the diff and waits for approval. */
 function registerHostEdit(pi: ExtensionAPI) {
-	const flags = constants.O_NOFOLLOW | constants.O_NONBLOCK;
+	const cwd = process.cwd();
+	const edit = createEditToolDefinition(cwd);
 	pi.registerTool({
+		...edit,
 		name: "host_edit",
 		label: "Host Edit (approval required)",
-		description: "Edit one existing Pi config file on the host using exact text replacements. Shows a diff and requires explicit approval before writing. Accepts /pi-config paths, config-relative paths, or absolute paths inside the host config root.",
-		promptSnippet: "Preview and explicitly approve an exact edit to an existing host Pi config file",
+		description: "Edit one existing file on the host, outside any sandbox or VM, using exact text replacements. Shows a diff and requires explicit approval before writing. Accepts host paths and /pi-config paths.",
+		promptSnippet: "Preview and explicitly approve an exact edit to an existing host file",
 		promptGuidelines: [
-			"Prefer host_edit for straightforward edits to existing files under /pi-config when sandboxed. Use ordinary edit for writable workspace files, and host_bash when shell operations are a better fit.",
-			"Each oldText must match exactly once in the original file; replacements must not overlap.",
+			"Prefer host_edit over host_bash for edits to existing host files, including files under /pi-config when sandboxed. Use ordinary edit for writable workspace files.",
 			"Provide a short description of what the edit will do for the approval dialog.",
 		],
-		parameters: Type.Object({ ...createEditToolDefinition(process.cwd()).parameters.properties, description: purposeField }),
+		parameters: Type.Object({ ...edit.parameters.properties, description: purposeField }),
 		exposure: "model-only",
 		executionMode: "sequential",
-		async execute(_id, params, signal, _onUpdate, ctx) {
-			if (!ctx.hasUI || signal?.aborted) throw new Error("Host edit denied: no active approval UI");
-			const root = configRoot();
-			const file = resolveConfigFile(root, params.path);
-			const input = openSync(file, constants.O_RDONLY | flags);
-			let before;
-			try { before = snapshot(input); } finally { closeSync(input); }
-			const original = before.bytes.toString("utf8");
-			if (original.includes("\0") || !Buffer.from(original).equals(before.bytes)) throw new Error("host_edit requires UTF-8 text");
-			const updated = replaceExactly(original, params.edits);
-			const next = Buffer.from(updated);
-			if (updated.includes("\0") || next.toString("utf8") !== updated || next.length > maxEditBytes) {
-				throw new Error("host_edit output must be UTF-8 text no larger than 256 KiB");
-			}
-			if (updated === original) throw new Error("host_edit would not change the file");
-			const target = escapeControls(file.replaceAll("\\", "\\\\")).replaceAll("\n", "\\u{a}");
-			const patch = generateUnifiedPatch(target, original, updated);
-			const approved = await reviewHostChange(pi, ctx, {
-				title: "Allow edit on host?",
-				warning: "Writes to the host Pi config outside the sandbox.",
-				target: `File: ${target}`,
-				preview: displayPatch(patch),
-				rowLabel: "Diff rows",
-				description: params.description,
-			}, signal);
-			if (approved !== true || signal?.aborted) throw new Error("Host edit denied by user");
-			if (configRoot() !== root || resolveConfigFile(root, params.path) !== file) throw new Error("Host edit target changed; review again");
-			const output = openSync(file, constants.O_RDWR | flags);
-			try {
-				const current = snapshot(output);
-				if (!sameVersion(before.stat, current.stat) || !before.bytes.equals(current.bytes)) {
-					throw new Error("Host file changed after preview; review the edit again");
-				}
-				let offset = 0;
-				while (offset < next.length) {
-					const count = writeSync(output, next, offset, next.length - offset, offset);
-					if (!count) throw new Error("Incomplete host file write");
-					offset += count;
-				}
-				ftruncateSync(output, next.length);
-			} finally { closeSync(output); }
-			return { content: [{ type: "text", text: `Edited ${target}` }], details: { patch } };
-		},
-		renderCall(args, theme) {
-			return new Text(`${theme.fg("toolTitle", theme.bold("host_edit"))} ${escapeControls(typeof args?.path === "string" ? args.path : "").replaceAll("\n", "\\u{a}")}`, 0, 0);
-		},
-		renderResult(result, _options, theme, context) {
-			const patch = (result.details as { patch?: string } | undefined)?.patch;
-			if (context.isError || !patch) return new Text(result.content.map((part) => part.type === "text" ? escapeControls(part.text) : "").join("\n"), 0, 0);
-			const preview = displayPatch(patch).replace(/\n$/, "");
-			return {
-				invalidate() {},
-				render(width: number) { return commandRows(preview, Math.max(4, width), theme).map((line) => truncateToWidth(line, width)); },
+		async execute(id, params, signal, onUpdate, ctx) {
+			if (!ctx.hasUI) throw new Error("Host edit denied: no interactive UI is available for approval");
+			// Pi follows links. The dialog must show the file that changes.
+			const file = hostFile(params.path);
+			let original = Buffer.alloc(0);
+			const operations: EditOperations = {
+				access: (target) => access(target, constants.R_OK | constants.W_OK),
+				readFile: async (target) => (original = await readFile(target)),
+				async writeFile(target, content) {
+					const before = original.toString();
+					if (!Buffer.from(before).equals(original)) throw new Error("host_edit requires UTF-8 text");
+					const shown = escapeControls(target.replaceAll("\\", "\\\\")).replaceAll("\n", "\\u{a}");
+					const approved = await reviewHostChange(pi, ctx, {
+						title: "Allow edit on host?",
+						warning: "Writes to the host outside the sandbox.",
+						target: `File: ${shown}`,
+						preview: displayPatch(generateUnifiedPatch(shown, before, content)),
+						diff: displayPatch(generateDiffString(before, content).diff),
+						rowLabel: "Diff rows",
+						description: params.description,
+					}, signal);
+					if (!approved || signal?.aborted) throw new Error("Host edit denied by user");
+					if (realpathSync(target) !== target || !original.equals(await readFile(target))) {
+						throw new Error("Host file changed after preview; review the edit again");
+					}
+					await writeFile(target, content, { flag: constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW });
+				},
 			};
+			return createEditToolDefinition(cwd, { operations }).execute(id, { path: file, edits: params.edits }, signal, onUpdate, ctx);
 		},
 	});
 }

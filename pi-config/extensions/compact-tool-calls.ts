@@ -135,27 +135,20 @@ function trackRuns(pi: ExtensionAPI) {
 	return { getCall: get, getUi: () => ui };
 }
 
-function diffFromPatch(patch: string): string[] {
-	const lines: string[] = [];
-	let oldLine = 0;
-	let newLine = 0;
-	for (const line of patch.replace(/\n$/, "").split("\n")) {
-		const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-		if (hunk) {
-			if (lines.length) lines.push(" …");
-			oldLine = Number(hunk[1]);
-			newLine = Number(hunk[2]);
-		} else if (oldLine || newLine) {
-			const sign = line[0];
-			if (sign === "-") lines.push(`-${oldLine++} ${line.slice(1)}`);
-			if (sign === "+") lines.push(`+${newLine++} ${line.slice(1)}`);
-			if (sign === " ") {
-				oldLine++;
-				lines.push(` ${newLine++} ${line.slice(1)}`);
-			}
-		}
-	}
-	return lines;
+/** Numbered diff lines on red and green. `fit` cuts or wraps the text of a line to a width. */
+export function diffRows(lines: string[], width: number, theme: Theme, fit: (text: string, width: number) => string[]): string[] {
+	const changes = lines.map((line) => /^([+ -])\s*(\d+) (.*)$/.exec(line));
+	const digits = changes.reduce((max, change) => Math.max(max, change?.[2].length ?? 0), 1);
+	return changes.flatMap((change) => {
+		if (!change) return [theme.fg("muted", "…")];
+		const [, sign, number, code] = change;
+		const color = sign === "+" ? "toolDiffAdded" : sign === "-" ? "toolDiffRemoved" : "toolDiffContext";
+		const bg = sign === "+" ? addedBg : sign === "-" ? removedBg : undefined;
+		return fit(code, Math.max(1, width - digits - 4)).map((part, index) => {
+			const line = theme.fg(color, index ? "↪ ".padStart(digits + 2) : `${number.padStart(digits)} ${sign}`) + `  ${part}`;
+			return bg ? theme.style(truncateToWidth(line, width, "…", true), { bg }) : line;
+		});
+	});
 }
 
 const titles: Record<string, string> = {
@@ -227,34 +220,21 @@ export default function compactToolCalls(pi: ExtensionAPI) {
 				const rawPath = args?.path ?? args?.file_path;
 				const path = typeof rawPath === "string" ? clean(rawPath).replaceAll("\n", " ") : "file";
 				const text = clean(result.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n")).replace(/\n+$/, "");
-				const details: { diff?: unknown; patch?: unknown } | undefined = result.details;
+				const details: { diff?: unknown } | undefined = result.details;
 				const indent = " ".repeat(shell || name === "subagent" ? titles[name].length + 3 : 5);
 				const gutter = theme.fg("muted", "  ⎿") + indent.slice(3);
 				const timeout = (context.args as { timeout?: unknown } | undefined)?.timeout;
 				if (edit && !context.isError && !options.isPartial) {
-					const diff = typeof details?.diff === "string" && details.diff ? details.diff.split("\n") :
-						typeof details?.patch === "string" ? diffFromPatch(details.patch) : [];
-					const changes = diff.map((line) => /^([+ -])\s*(\d+) (.*)$/.exec(clean(line)));
-					const added = changes.filter((line) => line?.[1] === "+").length;
-					const removed = changes.filter((line) => line?.[1] === "-").length;
-					const digits = changes.reduce((max, line) => Math.max(max, line?.[2].length ?? 0), 1);
+					const diff = typeof details?.diff === "string" && details.diff ? clean(details.diff).split("\n") : [];
+					const added = diff.filter((line) => line.startsWith("+")).length;
+					const removed = diff.filter((line) => line.startsWith("-")).length;
 					const counts = (added ? ` ${theme.fg("toolDiffAdded", `+${added}`)}` : "") +
 						(removed ? ` ${theme.fg("toolDiffRemoved", `-${removed}`)}` : "");
 					return rows(theme, options.expanded, (width) => {
-						const lines = [gutter + `Updated ${theme.bold(path)}` + counts];
-						const limit = options.expanded ? changes.length : 14;
-						for (const change of changes.slice(0, limit)) {
-							if (!change) {
-								lines.push(indent + theme.fg("muted", "…"));
-								continue;
-							}
-							const [, sign, number, code] = change;
-							const color = sign === "+" ? "toolDiffAdded" : sign === "-" ? "toolDiffRemoved" : "toolDiffContext";
-							const line = theme.fg(color, `${number.padStart(digits)} ${sign}`) + `  ${code}`;
-							const bg = sign === "+" ? addedBg : sign === "-" ? removedBg : undefined;
-							lines.push(indent + (bg ? theme.style(truncateToWidth(line, width - indent.length, "…", true), { bg }) : line));
-						}
-						if (changes.length > limit) lines.push(indent + theme.fg("muted", `… +${changes.length - limit} lines`));
+						const shown = options.expanded ? diff : diff.slice(0, 14);
+						const lines = diffRows(shown, width - indent.length, theme, (text) => [text]).map((line) => indent + line);
+						lines.unshift(gutter + `Updated ${theme.bold(path)}` + counts);
+						if (diff.length > shown.length) lines.push(indent + theme.fg("muted", `… +${diff.length - shown.length} lines`));
 						return lines;
 					});
 				}
