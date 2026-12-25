@@ -146,13 +146,17 @@ test("stopping and VM teardown cancel the child and suppress late replies", asyn
 		const turns = [];
 		const pending = Promise.withResolvers();
 		const h = await harness([wait(pending, turns)]);
+		const widgets = new Map();
+		h.ctx.ui.setWidget = (key, value) => value ? widgets.set(key, value) : widgets.delete(key);
 		await h.call({ agent: "pi", background: true });
 		while (!turns.length) await tick();
+		assert.equal(widgets.size, 1);
 		await h[action]("stop");
 		assert.ok(turns[0].aborted);
 		pending.resolve("late");
 		await tick();
 		assert.deepEqual(h.messages, []);
+		assert.equal(widgets.size, 0);
 		if (action === "closeAll") await assert.rejects(h.call({ id: "a1" }), /Unknown conversation/);
 	}
 });

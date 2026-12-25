@@ -6,14 +6,14 @@ import path from "node:path";
 
 /**
  * Hash the file or directory in `extensionsDir` that holds the entry `key` (a path relative to it).
- * Hidden files and installed dependencies are left out: the lockfile stands for the latter.
+ * Emacs lock files and installed dependencies are left out: the lockfile stands for the latter.
  */
 export function fingerprintExtension(extensionsDir: string, key: string): string {
 	const hash = createHash("sha256");
 	const add = (file: string, name: string) => {
 		if (statSync(file).isDirectory()) {
 			for (const child of readdirSync(file).sort()) {
-				if (child !== "node_modules" && !child.startsWith(".")) add(path.join(file, child), `${name}/${child}`);
+				if (child !== "node_modules" && !child.startsWith(".#")) add(path.join(file, child), `${name}/${child}`);
 			}
 			return;
 		}

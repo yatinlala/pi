@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { createGrepTool } from "../src/core/tools/grep.ts";
 import type { GrepOperations } from "../src/index.ts";
@@ -25,6 +26,20 @@ describe("GrepOperations", () => {
 
 		expect(result.content).toEqual(expectedContent);
 		expect(legacyReadFile).not.toHaveBeenCalled();
+	});
+
+	it("reports a remote ripgrep error even after receiving matches", async () => {
+		const line = '{"type":"match","data":{"path":{"text":"a"},"lines":{"text":"needle"},"line_number":1}}\n';
+		const operations: GrepOperations = {
+			isDirectory: () => true,
+			spawn: () => ({
+				stdout: Readable.from([line]),
+				result: Promise.resolve({ exitCode: 2, stderr: "permission denied" }),
+				kill() {},
+			}),
+		};
+		const tool = createGrepTool(cwd, { operations });
+		await expect(tool.execute("grep", { pattern: "needle" })).rejects.toThrow("permission denied");
 	});
 
 	it("allows custom operations without a readFile hook", async () => {

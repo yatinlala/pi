@@ -51,7 +51,15 @@ test("Claude gets each message once and other models' turns as history", async (
 		[1, "b"],
 	]);
 	assert.equal(turns[2][0], 1);
-	assert.match(turns[2][1], /^<earlier_conversation>\n\[Assistant\]: two\n\n\[User\]: c\n\n\[Assistant\]: from gpt\n<\/earlier_conversation>\|d$/);
+	assert.match(turns[2][1], /^<earlier_conversation>\n\[User\]: c\n\n\[Assistant\]: from gpt\n<\/earlier_conversation>\|d$/);
+});
+
+test("two prompts in the same millisecond are both delivered", async () => {
+	const { ask, turns } = harness(say("one"), say("two"));
+	const messages = [user("first")];
+	messages.push(await ask(messages), { ...messages[0], content: "second" });
+	await ask(messages);
+	assert.deepEqual(turns, [[1, "first"], [1, "second"]]);
 });
 
 test("another branch and a lost guest start a new conversation with the transcript", async () => {
@@ -122,7 +130,7 @@ test("a warm conversation takes the first message, also after a reset", async ()
 	await ask(messages);
 	assert.deepEqual(warmed, [1, 2]);
 	assert.deepEqual(turns.map(([conversation]) => conversation), [1, 2]);
-	assert.ok(!closed.includes(2));
+	assert.deepEqual(closed, [1]);
 });
 
 test("API retries show in the working message until Claude continues", async () => {
@@ -132,7 +140,7 @@ test("API retries show in the working message until Claude continues", async () 
 		onUpdate(text("ok"));
 	});
 	const shown = [];
-	bridge.watch({ on: (_name, handler) => handler({}, { ui: { setWorkingMessage: (value) => shown.push(value) } }) });
+	bridge.watch({ on: (name, handler) => name === "agent_start" && handler({}, { ui: { setWorkingMessage: (value) => shown.push(value) } }) });
 	assert.equal((await ask([user("a")])).content[0].text, "ok");
 	assert.deepEqual(shown, ["Claude API error 529. Retry 2 of 10 in 2 s", undefined]);
 });

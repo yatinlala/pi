@@ -48,6 +48,12 @@ describe("embedded extensions", () => {
 		expect(await loadedCommands()).toEqual(["embedded"]);
 	});
 
+	it("includes hidden source directories in the fingerprint", async () => {
+		mkdirSync(join(extensionsDir, "tool", ".internal"));
+		writeFileSync(join(extensionsDir, "tool", ".internal", "helper.ts"), "export const value = 1;");
+		expect(await loadedCommands()).toEqual(["disk"]);
+	});
+
 	it("loads from disk once any file of the extension changed", async () => {
 		writeFileSync(join(extensionsDir, "tool", "name.ts"), `export const name = "edited";`);
 		expect(await loadedCommands()).toEqual(["edited"]);

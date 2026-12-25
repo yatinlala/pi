@@ -60,7 +60,7 @@ prompt that Claude received: after an error, send another message.
 ### Tabs
 
 `/attach claude` opens a new Opus conversation in its own tab, and `/attach pi`
-a read-only Pi one. Every tab is a normal Pi session with Pi's editor, transcript,
+a read-only Pi one. Select a non-Claude-Code model before starting a Pi conversation. Every tab is a normal Pi session with Pi's editor, transcript,
 tool cards and footer. The strip at the top lists the tabs: `…` marks a running
 turn, `•` a result or a question that you have not seen. Tabs need the fullscreen
 TUI mode (`/settings`).

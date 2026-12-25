@@ -192,7 +192,7 @@ export default function (pi: ExtensionAPI) {
 				title: "Allow command on host?",
 				warning: "Runs outside the sandbox with your host user permissions.",
 				target: `Working directory: ${escapeControls(hostCwd).replaceAll("\n", "\\u{a}")}`,
-				preview: escapeControls(ctx.mode === "rpc" ? params.command : params.command.replaceAll("\t", "    ")),
+				preview: escapeControls(params.command.replaceAll("\\", "\\\\")),
 				rowLabel: "Command rows",
 				description: params.description,
 			}, signal);

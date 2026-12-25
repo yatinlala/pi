@@ -6,6 +6,7 @@ import { ReadonlyProvider, RealFSProvider, type VM } from "@earendil-works/gondo
 import { type TSchema, Type } from "typebox";
 import { createClaudeRunner } from "./claude.mjs";
 import { type Conversation, createClaudeBridge } from "./bridge.ts";
+import { readGuestFile, writeGuestFile } from "./files.ts";
 import { guestFind, guestGrep } from "./search.ts";
 import { registerSubagents } from "./subagents.ts";
 import { importClipboardFiles } from "./clipboard.ts";
@@ -25,11 +26,8 @@ import {
 	type EditOperations,
 	type FindOperations,
 	getPackageDir,
-	type GrepToolInput,
 	type LsOperations,
-	type ModelRuntime,
 	type ReadOperations,
-	type ToolDefinition,
 	truncateHead,
 	type WriteOperations,
 } from "@earendil-works/pi-coding-agent";
@@ -77,22 +75,18 @@ const imageTypes: Record<string, string | undefined> = {
 
 function createGondolinReadOps(vm: VM, localCwd: string): ReadOperations {
 	return {
-		readFile: async (filePath) => vm.fs.readFile(toGuestPath(localCwd, filePath)),
+		readFile: async (filePath) => Buffer.concat(await Array.fromAsync(readGuestFile(vm, toGuestPath(localCwd, filePath)))),
 		access: async (filePath) => {
 			await vm.fs.access(toGuestPath(localCwd, filePath));
 		},
 		detectImageMimeType: async (filePath) => imageTypes[path.extname(filePath.trim()).toLowerCase()],
-		async *createReadStream(filePath, { signal }) {
-			yield* await vm.fs.readFileStream(toGuestPath(localCwd, filePath), { signal });
-		},
+		createReadStream: (filePath, { signal }) => readGuestFile(vm, toGuestPath(localCwd, filePath), signal),
 	};
 }
 
 function createGondolinWriteOps(vm: VM, localCwd: string): WriteOperations {
 	return {
-		writeFile: async (filePath, content) => {
-			await vm.fs.writeFile(toGuestPath(localCwd, filePath), content, { encoding: "utf8" });
-		},
+		writeFile: (filePath, content) => writeGuestFile(vm, toGuestPath(localCwd, filePath), content),
 		mkdir: async (dirPath) => {
 			await vm.fs.mkdir(toGuestPath(localCwd, dirPath), { recursive: true });
 		},
@@ -230,7 +224,7 @@ export default function (pi: ExtensionAPI) {
 	async function importPastedFiles(event: InputEvent, ctx: ExtensionContext, guest: () => Promise<VM>): Promise<InputEventResult> {
 		try {
 			const text = await importClipboardFiles(event.text, async (guestPath, bytes) => {
-				await (await guest()).fs.writeFile(guestPath, bytes);
+				await writeGuestFile(await guest(), guestPath, bytes);
 			});
 			// Return transform even when /tmp paths stay identical: the file was imported.
 			return { action: "transform", text, images: event.images };
@@ -311,9 +305,8 @@ export default function (pi: ExtensionAPI) {
 	const guestLs = (guest: VM) => createLsTool(GUEST_WORKSPACE, { operations: createGondolinLsOps(guest, localCwd) });
 	const guestFindTool = (guest: VM) => createFindTool(GUEST_WORKSPACE, { operations: createGondolinFindOps(guest, localCwd) });
 
-	const guestGrepTool = (guest: VM) => ({
-		execute: (_id: string, params: GrepToolInput, signal?: AbortSignal) =>
-			guestGrep(guest, toGuestPath(localCwd, params.path ?? "."), params, signal),
+	const guestGrepTool = (guest: VM) => createGrepTool(GUEST_WORKSPACE, {
+		operations: guestGrep(guest, (file) => toGuestPath(localCwd, file)),
 	});
 
 	// Child sessions stay in this guest even with the parent's /vm off switch.
@@ -321,18 +314,14 @@ export default function (pi: ExtensionAPI) {
 		child.on("input", (event, ctx) => importPastedFiles(event, ctx, async () => guest));
 		child.on("user_bash", () => ({ operations: createGondolinBashOps(guest, localCwd) }));
 	};
-	// Reuse the parent's logins and extension providers. Pi exposes them only through this facade.
-	const childRuntime = (ctx: ExtensionContext) => ({
-		modelRuntime: (ctx.modelRegistry as unknown as { runtime: ModelRuntime }).runtime,
-	});
 	const closeConversations = registerSubagents(pi, {
 		async pi(ctx) {
 			if (ctx.model?.provider === "claude-code") throw new Error("Select a Pi model first, or use claude.");
 			const guest = await ensureVm(ctx);
-			const tools = [guestRead(guest), guestLs(guest), guestFindTool(guest), { ...localGrep, ...guestGrepTool(guest) }] as unknown as ToolDefinition[];
+			const tools = [guestRead(guest), guestLs(guest), guestFindTool(guest), guestGrepTool(guest)];
 			return {
 				model: ctx.model!,
-				...childRuntime(ctx),
+				modelRuntime: ctx.modelRegistry.runtime,
 				stream: (model, context, options) => ctx.modelRegistry.streamSimple(model, context, options),
 				tools,
 				guest: guestSession(guest),
@@ -343,7 +332,7 @@ export default function (pi: ExtensionAPI) {
 				throw new Error("Build Claude Code with node scripts/build-claude.mjs on the host and restart Pi.");
 			}
 			const guest = await ensureVm(ctx);
-			const { modelRuntime } = childRuntime(ctx);
+			const modelRuntime = ctx.modelRegistry.runtime;
 			const bridge = createClaudeBridge(openClaude(mode));
 			if (mode === "interactive") void bridge.warm("opus");
 			return {

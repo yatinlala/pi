@@ -178,7 +178,7 @@ export function registerSubagents(
 				unsubscribe();
 				stop.removeEventListener("abort", abort);
 				clearTimeout(timer);
-				if (ctx.mode === "tui" && !job.signal.aborted) ctx.ui.setWidget(key, undefined);
+				if (ctx.mode === "tui") ctx.ui.setWidget(key, undefined);
 				stop.throwIfAborted();
 			}
 		}
@@ -225,8 +225,8 @@ export function registerSubagents(
 	});
 
 	function stop(session: Conversation) {
-		session.job?.abort();
-		void session.runtime.session.abort();
+		if (session.job) session.job.abort();
+		else void session.runtime.session.abort();
 	}
 	pi.registerCommand("subagents", {
 		description: "List, name or stop conversations: /subagents [name id alias | stop [id]]",

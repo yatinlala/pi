@@ -1,22 +1,11 @@
 // Search the guest's files with its own ripgrep and fd, instead of one VM call per file.
-import { createInterface } from "node:readline";
+import path from "node:path";
 import type { VM } from "@earendil-works/gondolin";
-import {
-	DEFAULT_MAX_BYTES,
-	formatSize,
-	type GrepToolDetails,
-	type GrepToolInput,
-	truncateHead,
-	truncateLine,
-} from "@earendil-works/pi-coding-agent";
+import type { GrepOperations } from "@earendil-works/pi-coding-agent";
 
 const SKIP = [".git", "node_modules"];
 /** Reads through the workspace mount wait for the host, so more threads than CPUs help. */
 const THREADS = "16";
-
-type RgText = { text?: string; bytes?: string };
-type RgEvent = { type: string; data: { path: RgText; lines: RgText; line_number: number } };
-const decode = ({ text, bytes = "" }: RgText) => text ?? Buffer.from(bytes, "base64").toString();
 
 /** Files below `root` that match `pattern`. A pattern with '/' is relative to `root`, another one matches file names. */
 export async function guestFind(vm: VM, root: string, pattern: string, limit: number): Promise<string[]> {
@@ -29,73 +18,21 @@ export async function guestFind(vm: VM, root: string, pattern: string, limit: nu
 		`--threads=${THREADS}`, `--max-results=${limit}`, ...SKIP.map((name) => `--exclude=${name}`),
 		...(byPath ? ["--full-path"] : []), "--", glob, root,
 	]);
-	if (!result.ok && !result.stdout) throw new Error(result.stderr.trim() || `fd exited with code ${result.exitCode}`);
-	return result.stdout.split("\n").filter(Boolean);
+	if (!result.ok) throw new Error(result.stderr.trim() || `fd exited with code ${result.exitCode}`);
+	return result.stdout.split("\n").filter(Boolean).map((file) => path.relative(root, file));
 }
 
-/** Pi's grep tool in the guest. `root` is a guest path. */
-export async function guestGrep(vm: VM, root: string, params: GrepToolInput, signal?: AbortSignal) {
-	const isDirectory = (await vm.fs.stat(root, { signal })).isDirectory();
-	const context = Math.max(0, Math.floor(params.context ?? 0));
-	const limit = Math.max(1, Math.floor(params.limit ?? 100));
-	const args = ["--no-config", "--json", "--hidden", `--threads=${THREADS}`, `--context=${context}`];
-	if (params.ignoreCase) args.push("--ignore-case");
-	if (params.literal) args.push("--fixed-strings");
-	if (params.glob) args.push("--glob", params.glob.replace(/^(!?)(?:\.\/)+/, "$1"));
-	// The last matching glob wins, so these stay excluded.
-	if (isDirectory) args.push(...SKIP.map((name) => `--glob=!${name}`));
-	const done = new AbortController();
-	const process = vm.exec(["/usr/bin/rg", ...args, "--", params.pattern, isDirectory ? "." : root], {
-		cwd: isDirectory ? root : undefined,
-		signal: signal ? AbortSignal.any([signal, done.signal]) : done.signal,
-		stdout: "pipe",
-	});
-	// Stopping at the limit rejects the result, which nothing reads then.
-	process.result.catch(() => {});
-
-	const output: string[] = [];
-	const details: GrepToolDetails = {};
-	let bytes = 0;
-	let matches = 0;
-	/** The last line of context after the last allowed match. */
-	let end: { path: string; line: number } | undefined;
-	for await (const json of createInterface({ input: process.stdout!, crlfDelay: Infinity })) {
-		const { type, data }: RgEvent = JSON.parse(json);
-		if (type !== "match" && type !== "context") continue;
-		const path = decode(data.path);
-		const inContext = end?.path === path && data.line_number <= end.line;
-		if (end && !inContext) {
-			if (type === "context") continue;
-			// Only another match proves that the limit cut results off.
-			details.matchLimitReached = limit;
-			break;
-		}
-		const isMatch = type === "match" && !end;
-		const { text, wasTruncated } = truncateLine(decode(data.lines).replace(/\r?\n?$/, ""));
-		if (wasTruncated) details.linesTruncated = true;
-		const separator = isMatch ? ":" : "-";
-		const name = isDirectory ? path.replace(/^\.\//, "") : path.slice(path.lastIndexOf("/") + 1);
-		const row = `${name}${separator}${data.line_number}${separator} ${text}`;
-		output.push(row);
-		bytes += Buffer.byteLength(row) + 1;
-		if (isMatch && ++matches === limit) end = { path, line: data.line_number + context };
-		if (bytes > DEFAULT_MAX_BYTES + 1) break;
-	}
-	if (!matches) {
-		const result = await process.result;
-		if (result.exitCode !== 1) throw new Error(result.stderr.trim() || `ripgrep exited with code ${result.exitCode}`);
-		return { content: [{ type: "text" as const, text: "No matches found" }], details: undefined };
-	}
-	signal?.throwIfAborted();
-	done.abort();
-
-	const truncation = truncateHead(output.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER });
-	if (truncation.truncated) details.truncation = truncation;
-	const notices = [
-		details.matchLimitReached && `${limit} matches limit reached`,
-		details.linesTruncated && "long lines truncated",
-		truncation.truncated && `${formatSize(DEFAULT_MAX_BYTES)} limit reached`,
-	].filter(Boolean);
-	const text = truncation.content + (notices.length ? `\n\n[${notices.join(". ")}]` : "");
-	return { content: [{ type: "text" as const, text }], details: Object.keys(details).length ? details : undefined };
+/** Pi handles the ripgrep protocol. Only filesystem access and process execution run in the VM. */
+export function guestGrep(vm: VM, guestPath: (file: string) => string): GrepOperations {
+	return {
+		isDirectory: async (file) => (await vm.fs.stat(guestPath(file))).isDirectory(),
+		spawn(flags, pattern, target) {
+			const cwd = target.kind === "directory" ? guestPath(target.cwd) : undefined;
+			// The last matching glob wins, so these stay excluded.
+			if (cwd) flags.push(...SKIP.map((name) => `--glob=!${name}`));
+			const file = target.kind === "file" ? guestPath(target.file) : ".";
+			const child = vm.exec(["/usr/bin/rg", ...flags, `--threads=${THREADS}`, "--", pattern, file], { cwd, stdout: "pipe" });
+			return { stdout: child.stdout!, result: child.result, kill: () => child.kill() };
+		},
+	};
 }

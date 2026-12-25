@@ -90,25 +90,32 @@ export function createClaudeBridge(open: () => Conversation) {
 	/** Whether the conversation got a prompt. */
 	let used = false;
 	let ui: ExtensionUIContext | undefined;
-	/** Timestamp of the last user message that Claude received. */
-	let seen: number | undefined;
+	/** Exclude system messages: Pi may replace them between turns. Timestamps alone can collide. */
+	let seen: { index: number; timestamp: number } | undefined;
 
 	function renew() {
-		void conversation.close();
+		const old = conversation;
 		conversation = open();
+		seen = undefined;
 		used = false;
+		return old.close();
 	}
 
 	/** What the user added since `seen`, or nothing. This never sends a message twice. */
 	function unseen(messages: Message[], provider: string): PromptBlock[] {
-		const last = messages.findLastIndex((message) => message.role === "user" && message.timestamp === seen);
-		if (last < 0) seen = undefined;
-		const added = messages.slice(last + 1).filter((message) => message.role !== "system");
+		if (seen) {
+			const last = messages[seen.index];
+			if (last?.role !== "user" || last.timestamp !== seen.timestamp) seen = undefined;
+		}
+		const added = seen ? messages.slice(seen.index + 1) : messages;
 		// Claude knows its own answers, but not another model's. A new conversation knows nothing.
 		const known = added.findLastIndex((message) =>
 			seen === undefined ? message.role !== "user" : message.role === "assistant" && message.provider !== provider,
 		);
-		const history = serializeConversation(added.slice(0, known + 1));
+		// Skip Claude's own answer and tool results before the first missed turn.
+		const first = seen ? added.findIndex((message) => message.role === "user" ||
+			(message.role === "assistant" && message.provider !== provider)) : 0;
+		const history = known < 0 ? "" : serializeConversation(added.slice(first, known + 1));
 		const blocks = added.slice(known + 1).flatMap((message): PromptBlock[] => {
 			if (message.role !== "user") return [];
 			return typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content;
@@ -122,12 +129,14 @@ export function createClaudeBridge(open: () => Conversation) {
 		// A cancelled turn decides only at its end whether Claude received its message.
 		await previous;
 		signal.throwIfAborted();
+		messages = messages.filter((message) => message.role !== "system");
 		const prompt = unseen(messages, model.provider);
 		if (!prompt.length) return;
 		const resumed = seen !== undefined;
-		if (!resumed && used) renew();
+		if (!resumed && used) await renew();
 		used = true;
-		seen = messages.findLast((message) => message.role === "user")!.timestamp;
+		const index = messages.findLastIndex((message) => message.role === "user");
+		seen = { index, timestamp: messages[index]!.timestamp };
 		const current: Turn = { signal, queue: [], calls: new Map() };
 		let delivered = false;
 		const push = (item: Turn["queue"][number]) => {
@@ -325,22 +334,19 @@ export function createClaudeBridge(open: () => Conversation) {
 		stream,
 		tools,
 		/** Start over from Pi's transcript, because the guest that kept Claude's history is gone. */
-		async reset() {
-			const old = conversation;
-			seen = undefined;
-			renew();
-			await old.close();
-		},
+		reset: renew,
 		async close() {
 			await conversation.close();
 		},
 		/** Start Claude before the user sends the next message. A failure shows when that message is sent. */
 		async warm(model: string) {
-			if (seen === undefined && used) renew();
+			if (seen === undefined && used) await renew();
 			await conversation.warm(model).catch(() => {});
 		},
 		/** Show API retries in the working message of this session. */
 		watch(pi: ExtensionAPI) {
+			pi.on("session_tree", renew);
+			pi.on("session_compact", renew);
 			pi.on("agent_start", (_event, ctx) => {
 				ui = ctx.ui;
 			});
