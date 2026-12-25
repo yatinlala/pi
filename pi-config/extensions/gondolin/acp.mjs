@@ -20,6 +20,7 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 	let capabilities;
 	let ready = false;
 	let opening;
+	let currentModel;
 	/** The running prompt: its `signal` and `onUpdate`. */
 	let turn;
 	let failure;
@@ -118,8 +119,8 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 		warm() {
 			open().catch(fail);
 		},
-		/** Run one turn. `onUpdate` receives its raw updates and API retries. */
-		async prompt(prompt, signal, onUpdate) {
+		/** Run one turn. `onUpdate` receives its raw updates and API retries. `model` changes the session's model. */
+		async prompt(prompt, signal, onUpdate, model = currentModel) {
 			signal.throwIfAborted();
 			const cancelled = Promise.withResolvers();
 			let timer;
@@ -132,6 +133,8 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 			async function run() {
 				bytes = 0;
 				await open();
+				if (model !== currentModel) await request("session/set_model", { sessionId, modelId: model });
+				currentModel = model;
 				signal.throwIfAborted();
 				turn = { signal, onUpdate };
 				return request("session/prompt", { sessionId, prompt });

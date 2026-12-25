@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { ReadonlyProvider, RealFSProvider, type VM } from "@earendil-works/gondolin";
 import { type TSchema, Type } from "typebox";
+import { agyInstalled, agyModels, installAgy, openAgy } from "./agy.ts";
 import { createClaudeRunner } from "./claude.mjs";
 import { type Conversation, createClaudeBridge } from "./bridge.ts";
 import { readGuestFile, writeGuestFile } from "./files.ts";
@@ -12,7 +13,7 @@ import { registerSubagents } from "./subagents.ts";
 import { importClipboardFiles } from "./clipboard.ts";
 import { boot, reserveDisk, versionMismatch } from "./machine.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { type AssistantMessageEventStream, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
+import { type Api, type AssistantMessageEventStream, getCurrentSystemPrompt, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
 import {
 	type BashOperations,
@@ -180,12 +181,14 @@ export default function (pi: ExtensionAPI) {
 
 	async function startVm(ctx?: ExtensionContext): Promise<VM> {
 		ctx?.ui.setStatus("gondolin", ctx.ui.theme.fg("accent", `Gondolin: starting ${GUEST_WORKSPACE}`));
+		const agySource = installAgy();
 		const mounts = {
 			[GUEST_WORKSPACE]: new RealFSProvider(localCwd),
 			[GUEST_PI]: new ReadonlyProvider(new RealFSProvider(piSource)),
 			...(claudeSource && fs.existsSync(claudeSource) ? {
 				"/opt/claude": new ReadonlyProvider(new RealFSProvider(claudeSource)),
 			} : {}),
+			...(agySource ? { "/opt/agy": new ReadonlyProvider(new RealFSProvider(agySource)) } : {}),
 			// Never unlock this mount for approval: parallel guest commands could
 			// otherwise mutate host-executed extensions during the write window.
 			...(configSource ? { [GUEST_CONFIG]: new ReadonlyProvider(new RealFSProvider(configSource)) } : {}),
@@ -253,7 +256,7 @@ export default function (pi: ExtensionAPI) {
 
 	async function stopVm() {
 		await closeConversations();
-		await mainClaude.reset();
+		await Promise.all([...mains.values()].map((main) => main.reset()));
 		const active = vm ?? (await vmStarting);
 		vm = undefined;
 		if (!active) return;
@@ -281,7 +284,7 @@ export default function (pi: ExtensionAPI) {
 		await stopVm();
 		if (clean && storage) fs.rmSync(storage.disk, { force: true });
 		await ensureVm(ctx);
-		warmClaude(ctx.model, ctx);
+		warmMain(ctx.model, ctx);
 	}
 
 	pi.registerTool({
@@ -319,7 +322,7 @@ export default function (pi: ExtensionAPI) {
 	};
 	const closeConversations = registerSubagents(pi, {
 		async pi(ctx) {
-			if (ctx.model?.provider === "claude-code") throw new Error("Select a Pi model first, or use claude.");
+			if (mains.has(ctx.model?.provider ?? "")) throw new Error("Select a Pi model first, or use claude or agy.");
 			const guest = await ensureVm(ctx);
 			return {
 				model: ctx.model!,
@@ -328,6 +331,17 @@ export default function (pi: ExtensionAPI) {
 				tools: createReadOnlyTools(GUEST_WORKSPACE, guestOptions(guest)).map((tool) => (tool.name === "grep" ? guestGrepTool(guest) : tool)),
 				guest: guestSession(guest),
 			};
+		},
+		async agy(ctx, mode) {
+			if (!agyInstalled) throw new Error("Install Antigravity (agy) on the host and restart Pi.");
+			const guest = await ensureVm(ctx);
+			const bridge = createClaudeBridge(() => openAgy(ensureVm, {
+				readOnly: mode === "delegated",
+				instructions: mode === "implementation" ? () => instructions : undefined,
+			}), "Antigravity");
+			if (mode === "interactive") void bridge.warm("gemini-helium");
+			const modelRuntime = ctx.modelRegistry.runtime;
+			return { ...bridge, model: modelRuntime.getModel("antigravity", "gemini-helium")!, modelRuntime, guest: guestSession(guest) };
 		},
 		async claude(ctx, mode) {
 			if (!claudeInstalled) {
@@ -370,67 +384,93 @@ export default function (pi: ExtensionAPI) {
 		};
 	}
 
-	// Claude as an ordinary model of the main session.
+	// Claude and Antigravity as ordinary models of the main session.
 	let mainSession = "";
 	let instructions = "";
-	const mainClaude = createClaudeBridge(openClaude("interactive", () => instructions));
-	const claudeTools = mainClaude.tools.map((tool) => tool.name);
-	if (claudeInstalled) {
-		for (const tool of mainClaude.tools) pi.registerTool({ ...tool, defaultActive: false });
-		mainClaude.watch(pi);
-		pi.registerProvider("claude-code", {
-			name: "Claude Code",
-			baseUrl: "https://claude.invalid",
+	const mains = new Map<string, ReturnType<typeof createClaudeBridge>>();
+	/** The one whose turn runs. */
+	let running: ReturnType<typeof createClaudeBridge> | undefined;
+	/** `open` starts a conversation: the main one, or a read-only one for a summary. */
+	function registerMain(id: string, name: string, open: (append: () => string, summary: boolean) => Conversation, models: Pick<Model<Api>, "id" | "name" | "contextWindow" | "reasoning" | "thinkingLevelMap">[]) {
+		const main = createClaudeBridge(() => open(() => instructions, false), name);
+		mains.set(id, main);
+		main.watch(pi);
+		pi.registerProvider(id, {
+			name,
+			baseUrl: `https://${id}.invalid`,
 			apiKey: "unused",
-			api: "claude-acp",
-			models: ["opus", "sonnet", "haiku"].map((id) => ({
-				id,
-				name: `Claude ${id[0].toUpperCase()}${id.slice(1)}`,
-				reasoning: false,
+			api: `${id}-acp`,
+			models: models.map((model) => ({
+				...model,
 				input: ["text", "image"],
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-				contextWindow: id === "haiku" ? 200_000 : 1_000_000,
 				maxTokens: 64_000,
 			})),
 			streamSimple(model, context, options) {
-				if (options?.sessionId === mainSession) return mainClaude.stream(model, context, options) as AssistantMessageEventStream;
+				if (options?.sessionId === mainSession) {
+					running = main;
+					return main.stream(model, context, options) as AssistantMessageEventStream;
+				}
 				// A summary, for example for /compact. It must not enter the conversation.
 				const system = getCurrentSystemPrompt(context.messages);
-				const once = createClaudeBridge(openClaude("delegated", () => system));
+				const once = createClaudeBridge(() => open(() => system, true), name);
 				const summary = once.stream(model, context, options) as AssistantMessageEventStream;
 				void summary.result().finally(() => once.close());
 				return summary;
 			},
 		});
 	}
-	// Only Claude's own messages call these tools. Other models must not see them.
+	if (claudeInstalled) {
+		registerMain("claude-code", "Claude", (append, summary) => openClaude(summary ? "delegated" : "interactive", append)(), ["opus", "sonnet", "haiku"].map((id) => ({
+			id,
+			name: `Claude ${id[0].toUpperCase()}${id.slice(1)}`,
+			reasoning: false,
+			contextWindow: id === "haiku" ? 200_000 : 1_000_000,
+		})));
+	}
+	if (agyInstalled) {
+		registerMain("antigravity", "Antigravity", (append, summary) => openAgy(ensureVm, { instructions: append, readOnly: summary }), Object.entries(agyModels).map(([id, name]) => ({
+			id,
+			name,
+			reasoning: true,
+			thinkingLevelMap: { off: null, minimal: null, xhigh: "xhigh", max: null },
+			contextWindow: 1_048_576,
+		})));
+	}
+	// Both have the same display-only tools. Only their own messages call these, so other models must not see them.
+	const [first] = mains.values();
+	const mainTools = first?.tools.map((tool) => tool.name) ?? [];
+	for (const [index, tool] of first?.tools.entries() ?? []) {
+		pi.registerTool({ ...tool, defaultActive: false, execute: (...args) => running!.tools[index]!.execute(...args) });
+	}
 	function selectTools(model: ExtensionContext["model"]) {
-		const others = pi.getActiveTools().filter((name) => !claudeTools.includes(name));
-		pi.setActiveTools(model?.provider === "claude-code" ? [...others, ...claudeTools] : others);
+		const others = pi.getActiveTools().filter((name) => !mainTools.includes(name));
+		pi.setActiveTools(mains.has(model?.provider ?? "") ? [...others, ...mainTools] : others);
 	}
 	pi.on("session_start", (_event, ctx) => {
 		mainSession = ctx.sessionManager.getSessionId();
 		selectTools(ctx.model);
-		warmClaude(ctx.model, ctx);
+		warmMain(ctx.model, ctx);
 	});
 	pi.on("model_select", (event, ctx) => {
 		selectTools(event.model);
-		warmClaude(event.model, ctx);
+		warmMain(event.model, ctx);
 	});
 	pi.on("before_agent_start", ({ systemPrompt }) => {
-		instructions = claudeInstructions(systemPrompt);
+		instructions = guestInstructions(systemPrompt);
 	});
 	/** The adjacent addendum and project context of Pi's prompt. Both may contain similar tags, so match up to the last one. */
-	function claudeInstructions(prompt: string) {
+	function guestInstructions(prompt: string) {
 		const sections = /^<(?:addendum|project_context)>\n[\s\S]*\n<\/(?:addendum|project_context)>$/m.exec(prompt)?.[0] ?? "";
 		return `${sections}\n\nYou run in the Gondolin guest at ${GUEST_WORKSPACE}. Pi's own tools, such as host_bash and subagent, are unavailable to you.`;
 	}
-	/** Start Claude while the user types. */
-	function warmClaude(model: ExtensionContext["model"], ctx: ExtensionContext) {
-		if (!claudeInstalled || model?.provider !== "claude-code") return;
+	/** Start the agent while the user types. */
+	function warmMain(model: ExtensionContext["model"], ctx: ExtensionContext) {
+		const main = mains.get(model?.provider ?? "");
+		if (!main) return;
 		// During a turn, Pi's prompt has guest paths. Keep the text that the running process started with.
-		instructions ||= claudeInstructions(ctx.getSystemPrompt());
-		void mainClaude.warm(model.id);
+		instructions ||= guestInstructions(ctx.getSystemPrompt());
+		void main.warm(model!.id);
 	}
 
 	function readClaudeToken() {

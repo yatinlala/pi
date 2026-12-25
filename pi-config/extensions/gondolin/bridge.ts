@@ -33,6 +33,8 @@ export type AcpUpdate = {
 	status?: string;
 	rawInput?: Args;
 	rawOutput?: unknown;
+	/** The edit in the format of Pi's edit tool, if the agent does not send a patch. */
+	diff?: string;
 	content?: { type?: string; text?: string };
 	used?: number;
 	/** Claude waits before it repeats a failed API request. */
@@ -43,8 +45,8 @@ export type AcpUpdate = {
 };
 /** One Claude conversation. */
 export type Conversation = {
-	/** Run one turn. Resolves when it ended and its credential is revoked. */
-	prompt(prompt: PromptBlock[], model: string, signal: AbortSignal, onUpdate: (update: AcpUpdate) => void): Promise<void>;
+	/** Run one turn. Resolves when it ended and its credential is revoked. `thinking` is Pi's thinking level. */
+	prompt(prompt: PromptBlock[], model: string, signal: AbortSignal, onUpdate: (update: AcpUpdate) => void, thinking?: string): Promise<void>;
 	/** Start its process early, so that the next turn need not wait for it. */
 	warm(model: string): Promise<void>;
 	/** End its process, if it has one. */
@@ -82,8 +84,9 @@ const nativeTools: Record<string, string> = {
 /**
  * Pi's stream function and display-only tools for one Pi session. `open` starts a Claude conversation.
  * Claude keeps its own history. It gets Pi's transcript when it has not seen this branch.
+ * `agent` names another ACP agent in errors.
  */
-export function createClaudeBridge(open: () => Conversation) {
+export function createClaudeBridge(open: () => Conversation, agent = "Claude") {
 	let turn: Turn | undefined;
 	let previous = Promise.resolve();
 	let conversation = open();
@@ -125,7 +128,7 @@ export function createClaudeBridge(open: () => Conversation) {
 		return blocks;
 	}
 
-	async function start(messages: Message[], model: { id: string; provider: string }, signal: AbortSignal): Promise<Turn | undefined> {
+	async function start(messages: Message[], model: { id: string; provider: string }, signal: AbortSignal, thinking?: string): Promise<Turn | undefined> {
 		// A cancelled turn decides only at its end whether Claude received its message.
 		await previous;
 		signal.throwIfAborted();
@@ -144,7 +147,7 @@ export function createClaudeBridge(open: () => Conversation) {
 			current.wake?.();
 		};
 		const end = (error?: unknown) => {
-			for (const call of current.calls.values()) call.reject(new Error("Claude stopped before a result."));
+			for (const call of current.calls.values()) call.reject(new Error(`${agent} stopped before a result.`));
 			push({ error });
 		};
 		// Cancel the view at once. The guest process may take a moment to stop.
@@ -155,13 +158,13 @@ export function createClaudeBridge(open: () => Conversation) {
 				delivered = true;
 				showRetry(update.retry);
 				if (track(current.calls, update)) push(update);
-			})
+			}, thinking)
 			.then(
 				() => end(),
 				(error) => {
 					if (!delivered) seen = undefined;
 					const lost = resumed && !delivered && !signal.aborted;
-					const note = "The next message restarts Claude from this transcript.";
+					const note = `The next message restarts ${agent} from this transcript.`;
 					end(lost ? new Error(`${error instanceof Error ? error.message : error}\n${note}`) : error);
 				},
 			)
@@ -225,9 +228,9 @@ export function createClaudeBridge(open: () => Conversation) {
 			signal.throwIfAborted();
 			// Between tool results the turn is still running. A cancelled one is not.
 			if (turn?.signal.aborted) turn = undefined;
-			turn ??= await start(context.messages, model, signal);
+			turn ??= await start(context.messages, model, signal, options?.reasoning);
 			// Pi retries failed requests. Claude already has this prompt and may have acted on it.
-			if (!turn) throw new Error("Claude did not finish. Send a message to continue.");
+			if (!turn) throw new Error(`${agent} did not finish. Send a message to continue.`);
 			out.push({ type: "start", partial });
 			for (;;) {
 				if (!turn.queue.length) {
@@ -243,7 +246,7 @@ export function createClaudeBridge(open: () => Conversation) {
 					turn = undefined;
 					if (update.error) throw update.error;
 					// Messages sent during the turn could not reach Claude until now.
-					turn = await start(context.messages, model, signal);
+					turn = await start(context.messages, model, signal, options?.reasoning);
 					if (turn) continue;
 					closeText();
 					out.push({ type: "done", reason: "stop", message: partial });
@@ -294,7 +297,7 @@ export function createClaudeBridge(open: () => Conversation) {
 
 	const execute: ToolDefinition["execute"] = (id, _args, _signal, onUpdate) => {
 		const call = turn?.calls.get(id);
-		if (!call) throw new Error("This Claude tool call has ended.");
+		if (!call) throw new Error(`This ${agent} tool call has ended.`);
 		call.progress = onUpdate;
 		return call.result;
 	};
@@ -385,6 +388,7 @@ function track(calls: Map<string, Call>, update: AcpUpdate): boolean {
 	// Arguments can still arrive after Pi drew the card. The card keeps this object.
 	Object.assign(call.args, update.rawInput);
 	if (call.name === "claude") Object.assign(call.args, { tool: call.args.tool ?? tool, title: update.title ?? call.args.title ?? "" });
+	if (update.diff) call.diff = update.diff;
 	const patch = claude?.toolResponse?.structuredPatch;
 	if (patch?.length) call.diff = formatDiff(patch);
 	if (update.status === "failed") {

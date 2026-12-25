@@ -1,8 +1,21 @@
-// Run: node pi-config/tests/usage.mjs. Uses a fake Codex endpoint and dummy credentials.
+// Run: bun pi-config/tests/usage.mjs. Uses a fake Codex endpoint, a fake agy and dummy credentials.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { setImmediate } from 'node:timers/promises';
-import usage from '../extensions/usage.ts';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import { join } from 'node:path';
+import { setImmediate, setTimeout } from 'node:timers/promises';
+
+// The extension looks for agy in the home directory when it loads.
+const home = mkdtempSync(join(os.tmpdir(), 'pi-usage-'));
+os.homedir = () => home;
+process.on('exit', () => rmSync(home, { recursive: true }));
+const buckets = [{ window: 'weekly', remaining_fraction: 0.25 }, { window: '5h' }];
+mkdirSync(join(home, '.local/bin'), { recursive: true });
+writeFileSync(join(home, '.local/bin/agy'), `#!/bin/sh
+[ "$HOME $*" = "${home}/.local/state/pi/agy --log-file /dev/null usage --json" ] && echo '${JSON.stringify({ command: { data: { groups: [{ buckets }] } } })}'
+`, { mode: 0o755 });
+const { default: usage } = await import('../extensions/usage.ts');
 
 const handlers = {}, events = new EventEmitter();
 let status, used = 12.4, requests = 0;
@@ -39,10 +52,13 @@ claudeReply({ 'anthropic-ratelimit-unified-5h-utilization': '0.75', 'anthropic-r
 assert.equal(status, 'Usage: 5h 75% week 40%');
 claudeReply({});
 assert.equal(status, 'Usage: 5h 75% week 40%');
+await emit('model_select', 'antigravity');
+for (let i = 0; i < 200 && !status; i++) await setTimeout(10);
+assert.equal(status, 'Usage: <muted>5h 100% week 75%', 'agy leaves out a remaining fraction of zero');
 await emit('model_select', 'mock');
 assert.equal(status, undefined);
 assert.equal(requests, 2, 'other models ask nothing');
 handlers.session_shutdown();
 claudeReply({ 'anthropic-ratelimit-unified-5h-utilization': '1' });
 assert.equal(status, undefined);
-console.log('PASS: the footer shows Codex and Claude usage for the current model only');
+console.log('PASS: the footer shows Codex, Claude and Antigravity usage for the current model only');

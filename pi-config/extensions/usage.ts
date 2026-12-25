@@ -1,5 +1,6 @@
 // Show in the footer how much of the current model's subscription is used, for example "Usage: 5h 12% week 40%".
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { agyLimits } from "./gondolin/agy.ts";
 
 const WEEK = 604_800;
 /** `used` is a percentage and `seconds` the length of the window. */
@@ -22,11 +23,11 @@ export default function (pi: ExtensionAPI) {
 	async function refresh(ctx: ExtensionContext) {
 		context = ctx;
 		show();
-		if (ctx.model?.provider !== "openai-codex") return;
-		const found = await codexLimits(ctx);
+		const provider = ctx.model?.provider;
+		const found = provider === "openai-codex" ? await codexLimits(ctx) : provider === "antigravity" ? await agyLimits() : undefined;
 		// The session may have ended or changed its model meanwhile.
 		if (!found || context !== ctx) return;
-		limits.set("openai-codex", found);
+		limits.set(provider!, found);
 		show();
 	}
 	// Nothing waits for the request. The footer keeps the last known usage when it fails.

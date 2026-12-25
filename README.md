@@ -9,7 +9,10 @@ Upon updating an extension, you are not required to rebuild. If an extension has
 `./build.sh` to build binary. refreshes model data, reinstalls deps, and updates bundled extensions
 `./build.sh --update` to build and rebase on upstream
 `./build.sh --link` to build and link `./pi-config/` to `~/.config/pi`
-`./build.sh --no-disk-code` to build w/o embedded extensions
+`./build.sh --no-disk-code` to build a smaller, faster binary that needs a rebuild after an extension changes
+`./build.sh --full` to do all of the above, incl. the sandbox image
+
+Claude Code and Google Antigravity (`agy`) run in the sandbox w/ their own subscriptions, as main models, tabs (`/tab claude`, `/tab agy`) or subagents. See the [setup](pi-config/extensions/gondolin/README.md#subagents).
 
 > [!NOTE]  
 > The agent sandbox is easily escapable. Fixes are being tracked in [TODO.md](TODO.md)

@@ -54,7 +54,7 @@ async function harness(replies, tools = []) {
 				delivered.resolve(message.content);
 			},
 		},
-		{ pi: setup, claude: setup },
+		{ pi: setup, claude: setup, agy: setup },
 		{
 			bindKeys() {},
 			update() {},
@@ -125,12 +125,12 @@ test("a delegated Pi child keeps its transcript and only has its provided tools"
 	assert.deepEqual(h.messages, []);
 });
 
-test("Claude implementation requires explicit write access on every turn without a confirmation dialog", async () => {
+test.each(["claude", "agy"])("%s implementation requires explicit write access on every turn without a confirmation dialog", async (agent) => {
 	const h = await harness([answer("review"), answer("implemented"), answer("verified")]);
-	await assert.rejects(h.call({ agent: "pi", write: true }), /Only Claude/);
-	await h.call({ agent: "claude" });
+	await assert.rejects(h.call({ agent: "pi", write: true }), /Only Claude and Antigravity support write access/);
+	await h.call({ agent });
 	await assert.rejects(h.call({ id: "a1", write: true }), /read-only/);
-	await h.call({ agent: "claude", write: true, task: "implement", background: true });
+	await h.call({ agent, write: true, task: "implement", background: true });
 	assert.match(await h.report, /implemented/);
 	assert.deepEqual(h.modes, ["delegated", "implementation"]);
 	await assert.rejects(h.call({ id: "a2" }), /requires write: true/);

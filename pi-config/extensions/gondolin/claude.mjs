@@ -16,7 +16,7 @@ const readOnly = {
 
 // ACP kinds of ordinary guest tools. Mode switches and unknown requests stay denied.
 const guestKinds = new Set(["read", "edit", "delete", "move", "search", "execute", "think", "fetch"]);
-const allowGuestTool = (toolCall) => guestKinds.has(toolCall?.kind);
+export const allowGuestTool = (toolCall) => guestKinds.has(toolCall?.kind);
 
 /** Runs one turn at a time and keeps one process: a guest has little memory and no swap. */
 export function createClaudeRunner() {

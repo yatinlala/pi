@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.11.0",
+  "lastChangelogVersion": "1.12.0",
   "defaultProvider": "claude-code",
   "defaultModel": "opus",
   "defaultThinkingLevel": "low",
@@ -10,7 +10,9 @@
     "openai-codex/gpt-6.3-astra",
     "claude-code/opus",
     "claude-code/sonnet",
-    "claude-code/haiku"
+    "claude-code/haiku",
+    "antigravity/gemini-helium",
+    "antigravity/gemini-4-hydrogen"
   ],
   "hideThinkingBlock": true,
   "radiusIntroShown": true

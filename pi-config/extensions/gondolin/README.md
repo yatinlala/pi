@@ -45,11 +45,38 @@ when available, and tool activity. Only the answer is returned to the parent.
 
 Delegation is read-only by default. To delegate implementation explicitly, ask Pi to use
 `subagent({ agent: "claude", write: true, background: true, task: "Implement ..." })`.
-`write: true` allows Claude to run guest commands and change host workspace files
+`write: true` allows Claude or `agy` to run guest commands and change host workspace files
 without further prompts. Claude gets the project's instructions and the
 same guest tools as an interactive Claude tab. The ten-minute timeout still applies.
 Use `write: true` again for each delegated follow-up. Read-only conversations cannot
 be upgraded, and Pi subagents are always read-only.
+
+### Antigravity (agy)
+
+The installed `~/.local/bin/agy` works like Claude Code, with your Google subscription: as a
+subagent, with `write: true` for implementation, in a tab with `/tab agy`, and as the main model
+(`antigravity` in the model selector). Unlike Claude, it follows Pi's thinking level, from low to xhigh, and
+several conversations can run at once. Subagents and tabs use Gemini Helium. The models are listed in
+`agyModels` in `agy.ts`; `agy models` shows what your subscription has. With an Antigravity main model, `usage.ts` shows
+the 5-hour and weekly usage in the footer. It asks `agy usage` on the host after each turn.
+
+Sign in once on the host. This login is separate from your normal one:
+
+```sh
+mkdir -p -m 700 ~/.local/state/pi/agy
+env HOME=$HOME/.local/state/pi/agy DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent ~/.local/bin/agy login --no-browser
+```
+
+agy runs in the guest with the project's approved direnv environment, and reads the project's
+`AGENTS.md` itself. Read-only subagents see `/workspace` read-only, so tools that must write there fail.
+This prevents accidents: with the guest's `sudo`, agy could undo it.
+
+Google's terms allow other programs to run the unmodified agy, but not to use its token. So, unlike
+Claude's, the login itself is copied into the guest when agy first runs. From then until the
+guest stops, every agent and project command there can read it, and the guest's network is open.
+Each conversation has its own copy of the login, settings and history, until the guest stops.
+
+`bun scripts/gondolin/check-agy.mjs` tests it with a fake API and no login.
 
 ### Claude as the main model
 
@@ -68,7 +95,7 @@ prompt that Claude received: after an error, send another message.
 ### Tabs
 
 `/tab claude` opens a new Opus conversation in its own tab, and `/tab pi`
-a read-only Pi one. Select a non-Claude-Code model before starting a Pi conversation. Every tab is a normal Pi session with Pi's editor, transcript,
+a read-only Pi one; `/tab agy` opens an Antigravity one. Select a model other than Claude Code's or Antigravity's before starting a Pi conversation. Every tab is a normal Pi session with Pi's editor, transcript,
 tool cards and footer. The strip at the top lists the tabs: `…` marks a running
 turn, `•` a result or a question that you have not seen. Tabs need the fullscreen
 TUI mode (`/settings`).

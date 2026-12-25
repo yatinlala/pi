@@ -23,7 +23,7 @@ import {
 import { Type } from "typebox";
 import { createTabs } from "./tabs.ts";
 
-type Backend = "claude" | "pi";
+type Backend = "agy" | "claude" | "pi";
 type Mode = "interactive" | "delegated" | "implementation";
 type Model = NonNullable<ExtensionContext["model"]>;
 /** What a backend supplies for one conversation. */
@@ -49,6 +49,7 @@ type Conversation = {
 	/** The current delegated turn. */
 	job?: AbortController;
 };
+const names: Record<Backend, string> = { agy: "Antigravity", claude: "Claude", pi: "Pi" };
 const busy = ({ job, runtime }: Conversation) => job !== undefined || !runtime.session.isIdle;
 
 export function registerSubagents(
@@ -72,7 +73,7 @@ export function registerSubagents(
 
 	async function open(agent: Backend, mode: Mode, ctx: ExtensionContext): Promise<Conversation> {
 		if (agent === "pi" && !ctx.model) throw new Error("Select a Pi model first.");
-		const target = agent === "claude" ? "Claude (subscription)" : `Pi (${ctx.model?.id})`;
+		const target = `${names[agent]} (${agent === "pi" ? ctx.model?.id : "subscription"})`;
 		const setup = await start[agent](ctx, mode);
 		const id = `a${++sequence}`;
 		const runtime = await createRuntime(ctx.cwd, ctx.thinkingLevel, setup, (child) => {
@@ -184,28 +185,28 @@ export function registerSubagents(
 	pi.registerTool({
 		name: "subagent",
 		label: "Subagent",
-		promptSnippet: "Only delegate when the user asks: reviews to Pi or Claude Code, implementation to Claude Code",
+		promptSnippet: "Only delegate when the user asks: reviews to Pi, Claude Code or Antigravity, implementation to Claude Code or Antigravity",
 		description:
-			"Delegate only when the user explicitly asks. Work in /workspace. Read-only by default. Only when the user explicitly delegates implementation to Claude, set write: true for guest commands and workspace edits, including on follow-ups. Pass agent to start with fresh context, or id (e.g. a1) to continue a completed conversation. Give a self-contained initial task. pi uses the current model; claude uses the Claude subscription. Use background: true on separate calls to run independent reviews concurrently; the result arrives automatically. Only one Claude turn at a time.",
+			"Delegate only when the user explicitly asks. Work in /workspace. Read-only by default. Only when the user explicitly delegates implementation to Claude or Antigravity, set write: true for guest commands and workspace edits, including on follow-ups. Pass agent to start with fresh context, or id (e.g. a1) to continue a completed conversation. Give a self-contained initial task. pi uses the current model; claude uses the Claude subscription; agy uses the Google Antigravity subscription. Use background: true on separate calls to run independent reviews concurrently; the result arrives automatically. Only one Claude turn at a time.",
 		parameters: Type.Object(
 			{
-				agent: Type.Optional(Type.Union([Type.Literal("claude"), Type.Literal("pi")])),
+				agent: Type.Optional(Type.Union([Type.Literal("claude"), Type.Literal("agy"), Type.Literal("pi")])),
 				id: Type.Optional(Type.String({ pattern: "^a\\d+$" })),
 				task: Type.String({ minLength: 1, pattern: "\\S" }),
 				background: Type.Optional(Type.Boolean()),
-				write: Type.Optional(Type.Boolean({ description: "Claude only. Allow guest commands and workspace edits for this task." })),
+				write: Type.Optional(Type.Boolean({ description: "Claude and agy only. Allow guest commands and workspace edits for this task." })),
 			},
 			{ additionalProperties: false },
 		),
 		executionMode: "sequential",
 		async execute(_id, { agent, id, task, background = false, write = false }, signal, _onUpdate, ctx) {
 			if ((agent === undefined) === (id === undefined)) throw new Error("Specify either agent or id.");
-			if (write && agent === "pi") throw new Error("Only Claude supports write access.");
+			if (write && agent === "pi") throw new Error("Only Claude and Antigravity support write access.");
 			const mode = write ? "implementation" : "delegated";
 			const session = agent ? await open(agent, mode, ctx) : lookup(id!);
 			if (session.mode === "interactive") throw new Error("Interactive conversations are user-only.");
 			if (session.mode !== mode) throw new Error(write
-				? "This conversation is read-only. Start a new Claude conversation with write: true."
+				? "This conversation is read-only. Start a new conversation with write: true."
 				: "This conversation requires write: true on every turn.");
 			try {
 				const answer = await launch(session, task, background, ctx, signal);
@@ -222,20 +223,20 @@ export function registerSubagents(
 	function registerTabCommands(api: ExtensionAPI, main: () => ExtensionContext, id?: string) {
 		tabs.bindKeys(api);
 		api.registerCommand("tab", {
-			description: "Open a conversation: /tab claude or pi starts one, /tab a1 or main switches, /tab lists them",
+			description: "Open a conversation: /tab claude, agy or pi starts one, /tab a1 or main switches, /tab lists them",
 			async handler(args, view) {
 				const key = args.trim();
 				if (!key) {
 					const rows = [...sessions.values()].map(
 						(s) => `${s.id} ${s.target} ${s.mode} ${busy(s) ? "busy" : "idle"}: ${s.task.slice(0, 120)}`,
 					);
-					view.ui.notify(rows.join("\n") || "No conversations. Start one with /tab claude or /tab pi.", "info");
+					view.ui.notify(rows.join("\n") || "No conversations. Start one with /tab claude, /tab agy or /tab pi.", "info");
 					return;
 				}
 				const ctx = main();
 				if (ctx.mode !== "tui") throw new Error("Tabs require interactive Pi.");
 				if (key === "main") return tabs.select();
-				if (key !== "pi" && key !== "claude") {
+				if (key !== "pi" && key !== "claude" && key !== "agy") {
 					const session = lookup(key);
 					return tabs.has(session.id) ? tabs.select(session.id) : show(session, ctx);
 				}
@@ -256,7 +257,7 @@ export function registerSubagents(
 		});
 	}
 	function show(session: Conversation, ctx: ExtensionContext) {
-		const agent = session.mode === "implementation" ? "Claude (write)" : session.agent === "claude" ? "Claude" : "Pi";
+		const agent = `${names[session.agent]}${session.mode === "implementation" ? " (write)" : ""}`;
 		return tabs.open(ctx, session.id, session.runtime, () => `${agent} · ${session.id}`);
 	}
 
