@@ -289,11 +289,10 @@ export class ToolExecutionComponent extends Container {
 
 	private updateDisplay(): void {
 		this.argsPending = false;
-		const bgFn = this.isPartial
-			? (text: string) => theme.bg("toolPendingBg", text)
-			: this.result?.isError
-				? (text: string) => theme.bg("toolErrorBg", text)
-				: (text: string) => theme.bg("toolSuccessBg", text);
+		const stateBg = this.isPartial ? "toolPendingBg" : this.result?.isError ? "toolErrorBg" : "toolSuccessBg";
+		// A theme may leave tool backgrounds transparent; an expanded tool then needs another one to show where it ends.
+		const background = this.expanded && theme.getBgAnsi(stateBg) === "\x1b[49m" ? "selectedBg" : stateBg;
+		const bgFn = (text: string) => theme.bg(background, text);
 
 		let hasContent = false;
 		this.hideComponent = false;

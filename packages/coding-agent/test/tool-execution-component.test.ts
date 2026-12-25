@@ -10,7 +10,7 @@ import { createReadTool, createReadToolDefinition } from "../src/core/tools/read
 import { withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
 import { createWriteToolDefinition } from "../src/core/tools/write.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
-import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
+import { initTheme, loadThemeFromPath, setThemeInstance, theme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
 function createBaseToolDefinition(name = "custom_tool"): ToolDefinition {
@@ -661,6 +661,40 @@ describe("ToolExecutionComponent parity", () => {
 		expect(component.handleMouse(event)?.handled).toBe(true);
 		expect(stripAnsi(component.render(width).join("\n"))).toContain("hidden content");
 		expect(component.handleMouse(hover)?.pointer).toBe("pointer");
+	});
+
+	test.each([
+		["with renderers", createBaseToolDefinition()],
+		["without a definition", undefined],
+	])("highlights an expanded tool %s when the theme's tool backgrounds are transparent", (_title, definition) => {
+		const component = new ToolExecutionComponent(
+			"custom_tool",
+			"tool-expanded-highlight",
+			{},
+			{},
+			definition,
+			createFakeTui(),
+			process.cwd(),
+		);
+		component.updateResult({ content: [{ type: "text", text: "done" }], details: {}, isError: false });
+		component.setExpanded(true);
+		expect(component.render(40).join("\n")).toContain(theme.getBgAnsi("toolSuccessBg"));
+
+		try {
+			setThemeInstance(loadThemeFromPath(resolve(import.meta.dirname, "../../../pi-config/themes/gruvbox.json")));
+			component.invalidate();
+			const selected = theme.getBgAnsi("selectedBg");
+			// The first line is the gap above the tool.
+			const [gap, ...expanded] = component.render(40);
+			expect(gap).not.toContain(selected);
+			expect(expanded.length).toBeGreaterThan(0);
+			expect(expanded.every((line) => line.startsWith(selected))).toBe(true);
+
+			component.setExpanded(false);
+			expect(component.render(40).join("\n")).not.toContain(selected);
+		} finally {
+			initTheme("dark");
+		}
 	});
 
 	test("collapses ordinary read results until expanded", () => {
