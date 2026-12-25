@@ -1329,29 +1329,6 @@ export class SettingsManager {
 		this.save();
 	}
 
-	getFullscreenSmoothScroll(): boolean {
-		return this.settings.fullscreenSmoothScroll ?? SETTINGS_DEFAULTS.fullscreenSmoothScroll;
-	}
-
-	setFullscreenSmoothScroll(enabled: boolean): void {
-		this.globalSettings.fullscreenSmoothScroll = enabled;
-		this.markModified("fullscreenSmoothScroll");
-		this.save();
-	}
-
-	getFullscreenSmoothScrollSpeed(): number {
-		const speed = this.settings.fullscreenSmoothScrollSpeed;
-		return typeof speed === "number" && Number.isFinite(speed)
-			? Math.max(0.1, Math.min(10, speed))
-			: SETTINGS_DEFAULTS.fullscreenSmoothScrollSpeed;
-	}
-
-	setFullscreenSmoothScrollSpeed(speed: number): void {
-		this.globalSettings.fullscreenSmoothScrollSpeed = Math.max(0.1, Math.min(10, speed));
-		this.markModified("fullscreenSmoothScrollSpeed");
-		this.save();
-	}
-
 	getImageAutoResize(): boolean {
 		return this.settings.images?.autoResize ?? SETTINGS_DEFAULTS.images.autoResize;
 	}

@@ -594,21 +594,15 @@ describe("SettingsManager", () => {
 		expect(manager.getFullscreenExitOutput()).toBe("transcript");
 		expect(manager.getFullscreenScrollbar()).toBe("auto");
 		expect(manager.getFullscreenCopyOnSelect()).toBe(true);
-		expect(manager.getFullscreenSmoothScroll()).toBe(false);
 
 		manager.setFullscreenExitOutput("resume-hint");
 		manager.setFullscreenScrollbar("hidden");
 		manager.setFullscreenCopyOnSelect(false);
-		manager.setFullscreenSmoothScroll(true);
 		await manager.flush();
 		const savedSettings = JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf-8"));
 		expect(savedSettings.fullscreenExitOutput).toBe("resume-hint");
 		expect(savedSettings.fullscreenScrollbar).toBe("hidden");
 		expect(savedSettings.fullscreenCopyOnSelect).toBe(false);
-		expect(savedSettings.fullscreenSmoothScroll).toBe(true);
-		manager.setFullscreenSmoothScrollSpeed(50);
-		expect(manager.getFullscreenSmoothScrollSpeed()).toBe(10);
-		await manager.flush();
 
 		writeFileSync(
 			join(agentDir, "settings.json"),
@@ -618,7 +612,6 @@ describe("SettingsManager", () => {
 		expect(reloadedManager.getFullscreenExitOutput()).toBe("transcript");
 		expect(reloadedManager.getFullscreenScrollbar()).toBe("auto");
 		expect(reloadedManager.getFullscreenCopyOnSelect()).toBe(true);
-		expect(reloadedManager.getFullscreenSmoothScrollSpeed()).toBe(1.5);
 	});
 
 	// #9758: wheel scrolling defaults to auto, persists line counts, and ignores invalid values.

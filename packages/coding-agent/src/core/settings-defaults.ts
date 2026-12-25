@@ -69,6 +69,4 @@ export const SETTINGS_DEFAULTS = {
 	fullscreenScrollbar: "auto",
 	fullscreenCopyOnSelect: true,
 	fullscreenWheelScrollLines: "auto",
-	fullscreenSmoothScroll: false,
-	fullscreenSmoothScrollSpeed: 1.5,
 } as const;

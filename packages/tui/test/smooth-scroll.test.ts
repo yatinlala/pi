@@ -367,18 +367,9 @@ describe("smooth scrolling", () => {
 		tui.stop();
 	});
 
-	it("does not query the terminal unless enabled, and can be turned on and off", async () => {
-		const { terminal, tui, view, send, settle, assertDisplay } = await setup({ tui: { smoothScroll: false } });
+	it("does not query the terminal unless enabled", async () => {
+		const { terminal, tui } = await setup({ tui: { smoothScroll: false } });
 		assert.doesNotMatch(terminal.written, /2254|5523/);
-		tui.setSmoothScroll(true);
-		await settle();
-		await send(scroll(-7));
-		assertDisplay();
-		tui.setSmoothScroll(false);
-		await settle();
-		assert.strictEqual(terminal.kittyMouse, false);
-		assert.strictEqual(terminal.region, undefined);
-		assert.strictEqual(view.rowOffset, 0);
 		tui.stop();
 	});
 
@@ -388,12 +379,8 @@ describe("smooth scrolling", () => {
 		await send(scroll(-7), scroll(-7));
 		assert.strictEqual(terminal.region!.position, 54 * CELL_HEIGHT - 21);
 		assertDisplay();
-		tui.setSmoothScrollSpeed(1);
-		await send(scroll(-7));
-		assert.strictEqual(terminal.region!.position, 54 * CELL_HEIGHT - 28);
-		tui.setSmoothScrollSpeed(3);
 		await send("\x1b[>4:1190524086;3;2;20;30;0;1;0:0;0;120:1;1:5000;0;0;0M");
-		assert.strictEqual(terminal.region!.position, 49 * CELL_HEIGHT - 28);
+		assert.strictEqual(terminal.region!.position, 49 * CELL_HEIGHT - 21);
 		tui.stop();
 	});
 

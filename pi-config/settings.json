@@ -16,6 +16,5 @@
   "extensions": [
     "-builtin:llama.cpp"
   ],
-  "radiusIntroShown": true,
-  "fullscreenSmoothScroll": true
+  "radiusIntroShown": true
 }

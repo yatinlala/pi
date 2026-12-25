@@ -100,8 +100,6 @@ export interface SettingsConfig {
 	fullscreenScrollbar: ScrollViewScrollbar;
 	fullscreenCopyOnSelect: boolean;
 	fullscreenWheelScrollLines: WheelScrollLines;
-	fullscreenSmoothScroll: boolean;
-	fullscreenSmoothScrollSpeed: number;
 	warnings: WarningSettings;
 	notices: NoticeSettings;
 }
@@ -142,8 +140,6 @@ export interface SettingsCallbacks {
 	onFullscreenScrollbarChange: (mode: ScrollViewScrollbar) => void;
 	onFullscreenCopyOnSelectChange: (enabled: boolean) => void;
 	onFullscreenWheelScrollLinesChange: (lines: WheelScrollLines) => void;
-	onFullscreenSmoothScrollChange: (enabled: boolean) => void;
-	onFullscreenSmoothScrollSpeedChange: (speed: number) => void;
 	onWarningsChange: (warnings: WarningSettings) => void;
 	onNoticeChange: (key: keyof NoticeSettings, shown: boolean) => void;
 	onCancel: () => void;
@@ -807,24 +803,6 @@ export class SettingsSelectorComponent extends Container {
 				],
 			},
 			{
-				id: "fullscreen-smooth-scroll",
-				label: "Fullscreen smooth scrolling",
-				description:
-					"Scroll the fullscreen transcript by pixels; needs a terminal with Kitty's smooth scrolling and detailed mouse protocols",
-				currentValue: config.fullscreenSmoothScroll ? "true" : "false",
-				values: ["true", "false"],
-			},
-			{
-				id: "fullscreen-smooth-scroll-speed",
-				label: "Fullscreen touchpad speed",
-				description:
-					"How far smooth scrolling moves per touchpad distance, on top of the terminal's own multiplier",
-				currentValue: String(config.fullscreenSmoothScrollSpeed),
-				values: [...new Set([0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, config.fullscreenSmoothScrollSpeed])]
-					.sort((a, b) => a - b)
-					.map(String),
-			},
-			{
 				id: "theme",
 				label: "Theme",
 				description: "Color theme for the interface",
@@ -1053,12 +1031,6 @@ export class SettingsSelectorComponent extends Container {
 						break;
 					case "fullscreen-wheel-scroll-lines":
 						callbacks.onFullscreenWheelScrollLinesChange(newValue === "auto" ? "auto" : parseInt(newValue, 10));
-						break;
-					case "fullscreen-smooth-scroll":
-						callbacks.onFullscreenSmoothScrollChange(newValue === "true");
-						break;
-					case "fullscreen-smooth-scroll-speed":
-						callbacks.onFullscreenSmoothScrollSpeedChange(Number(newValue));
 						break;
 					case "theme":
 						callbacks.onThemeChange(newValue);

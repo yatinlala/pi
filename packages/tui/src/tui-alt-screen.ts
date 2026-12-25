@@ -299,8 +299,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	};
 	private readonly wheelScroll: WheelScrollAccelerator;
 	private readonly mouseEnabled: boolean;
-	private smoothScroll: boolean;
-	private smoothScrollSpeed: number;
+	private readonly smoothScroll: boolean;
+	private readonly smoothScrollSpeed: number;
 	private readonly smoothScrollSupport: SmoothScrollSupport = {
 		regions: false,
 		mouse: false,
@@ -375,26 +375,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	setWheelScrollLines(lines: WheelScrollLines): void {
 		this.wheelScroll.setLines(lines);
-	}
-
-	/** Turn pixel scrolling on or off. It takes effect once the terminal confirms that it supports it. */
-	setSmoothScroll(enabled: boolean): void {
-		if (enabled === this.smoothScroll) return;
-		this.smoothScroll = enabled;
-		if (!this.altScreenActive) return;
-		if (enabled) {
-			this.querySmoothScrollSupport();
-			return;
-		}
-		this.terminal.write(this.stopSmoothScroll());
-		const scrollView = this.getPrimaryScrollView();
-		scrollView.clearRowOffset();
-		scrollView.setScrollbarColumnReserved(false);
-		this.requestRender();
-	}
-
-	setSmoothScrollSpeed(speed: number): void {
-		this.smoothScrollSpeed = speed;
 	}
 
 	getCopyOnSelect(): boolean {
@@ -532,8 +512,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const regions = parseSmoothScrollReply(data);
 		const mouse = regions === undefined ? parseKittyMouseModeReport(data) : undefined;
 		if (regions === undefined && mouse === undefined) return false;
-		// A reply can arrive after the setting was turned off.
-		if (!this.smoothScroll) return true;
 		const wasReady = this.smoothScrollReady;
 		if (regions !== undefined) this.smoothScrollSupport.regions = regions;
 		if (mouse !== undefined) this.smoothScrollSupport.mouse = mouse;

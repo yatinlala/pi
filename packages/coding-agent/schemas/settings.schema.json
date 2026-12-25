@@ -786,16 +786,6 @@
       "description": "Lines scrolled per wheel event in fullscreen mode; numeric values are clamped from 1 to 100.",
       "default": "auto"
     },
-    "fullscreenSmoothScroll": {
-      "type": "boolean",
-      "description": "Scroll the fullscreen transcript by pixels on terminals with Kitty's smooth scrolling and detailed mouse protocols.",
-      "default": false
-    },
-    "fullscreenSmoothScrollSpeed": {
-      "type": "number",
-      "description": "Factor for touchpad distances with fullscreenSmoothScroll, on top of the terminal's own multiplier; clamped from 0.1 to 10.",
-      "default": 1.5
-    },
     "queueMode": {
       "anyOf": [
         {

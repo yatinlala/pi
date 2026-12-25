@@ -137,7 +137,7 @@ try {
 	await writeFile(join(config, "models.json"), JSON.stringify({ providers: { mock } }));
 	await writeFile(
 		join(config, "settings.json"),
-		JSON.stringify({ tuiMode: "fullscreen", fullscreenSmoothScroll: true, quietStartup: true }),
+		JSON.stringify({ tuiMode: "fullscreen", quietStartup: true }),
 	);
 	await writeFile(
 		join(config, "keybindings.json"),
