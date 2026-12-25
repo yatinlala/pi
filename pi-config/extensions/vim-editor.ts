@@ -1,5 +1,5 @@
 import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { CURSOR_MARKER, renderFakeCursor, matchesKey, truncateToWidth, visibleWidth, type TuiAltScreen } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, decodePrintableKey, renderFakeCursor, matchesKey, truncateToWidth, visibleWidth, type TuiAltScreen } from "@earendil-works/pi-tui";
 
 type Mode = "normal" | "insert";
 type Operator = "delete" | "change" | undefined;
@@ -19,6 +19,8 @@ type EditorInternals = {
   cancelAutocomplete(): void;
   exitHistoryBrowsing(): void;
   lastAction: unknown;
+  undoStack: { stack: unknown[] };
+  killRing: { push(text: string, options: { prepend: boolean }): void };
   lastWidth: number;
   scrollOffset: number;
   renderedVisibleLineCount: number;
@@ -29,12 +31,26 @@ type EditorInternals = {
 
 type Find = { character: string; direction: 1 | -1; till: boolean };
 
+/** The keys of Pi's own editor that delete over each motion. */
+const deletions: Record<string, string> = {
+  // Use Kitty's unambiguous Alt-D sequence rather than ESC+d.  Pi enables
+  // the Kitty keyboard protocol in terminals that support it, where the
+  // legacy ESC+d sequence is deliberately not recognized as Alt-D.
+  w: "\x1b[100;3u", e: "\x1b[100;3u", // Alt-D, delete word forward
+  b: "\x17", // Ctrl-W, delete word backward
+  $: "\x0b", // Ctrl-K
+  "0": "\x15", // Ctrl-U
+  h: "\x7f",
+  l: "\x1b[3~",
+};
+
 /** A pragmatic Vim layer over Pi's normal editor. */
 class VimEditor extends CustomEditor {
   /** Switch tabs. The gondolin extension listens for this. */
   moveTab?: (step: number) => void;
   private mode: Mode = "insert";
   private operator: Operator;
+  private operatorCount = 1;
   private count = "";
   private pendingFind?: Omit<Find, "character">;
   private pendingReplace = false;
@@ -56,7 +72,6 @@ class VimEditor extends CustomEditor {
     const previous = this.selection;
     this.normal();
     if (previous?.kind === kind) return;
-    this.editor.cancelAutocomplete();
     this.selection = { kind, anchor: previous?.anchor ?? this.getCursor() };
   }
 
@@ -163,11 +178,7 @@ class VimEditor extends CustomEditor {
   private scrollTranscript(data: string): boolean {
     if (this.tui.mode !== "fullscreen" || this.operator ||
         this.pendingFind || this.pendingReplace) return false;
-    // Avoid instanceof: Pi loads extensions across jiti module boundaries.
     const viewport = this.tui as TuiAltScreen;
-    if (typeof viewport.scrollBy !== "function" ||
-        typeof viewport.scrollToTop !== "function" ||
-        typeof viewport.scrollToBottom !== "function") return false;
 
     const wasG = this.pendingG;
     this.pendingG = false;
@@ -178,7 +189,7 @@ class VimEditor extends CustomEditor {
     }
     // Half a terminal screen; line counts (e.g. 5J) also work.
     const halfPage = Math.max(1, Math.floor(this.tui.terminal.rows / 2));
-    const count = Math.min(10000, Math.max(1, Number(this.count) || 1));
+    const count = this.repeats;
     if (matchesKey(data, "shift+j")) viewport.scrollBy(count);
     else if (matchesKey(data, "shift+k")) viewport.scrollBy(-count);
     else if (matchesKey(data, "ctrl+u")) viewport.scrollBy(-halfPage * count);
@@ -198,32 +209,38 @@ class VimEditor extends CustomEditor {
     this.tui.requestRender();
   }
 
-  private insert(): void {
+  private enter(mode: Mode): void {
     this.pendingG = false;
     this.selection = undefined;
-    this.mode = "insert";
+    this.mode = mode;
     this.operator = undefined;
     this.pendingFind = undefined;
     this.pendingReplace = false;
     this.count = "";
     this.redraw();
+  }
+
+  private insert(): void {
+    this.enter("insert");
   }
 
   private normal(): void {
-    this.pendingG = false;
-    this.selection = undefined;
-    this.mode = "normal";
-    this.operator = undefined;
-    this.pendingFind = undefined;
-    this.pendingReplace = false;
-    this.count = "";
-    this.redraw();
+    // An open completion menu would take the j, k and Enter of Normal mode.
+    this.editor.cancelAutocomplete();
+    this.enter("normal");
   }
 
-  private repeat(action: () => void): void {
-    const count = Math.max(1, Number(this.count) || 1);
+  private get repeats(): number {
+    return Math.min(10000, Math.max(1, Number(this.count) || 1));
+  }
+
+  /** Run an action `count` times, as one undo step. */
+  private repeat(action: () => void, count = this.repeats): void {
+    const { stack } = this.editor.undoStack;
+    const depth = stack.length;
     this.count = "";
     for (let i = 0; i < count; i++) action();
+    if (stack.length > depth + 1) stack.length = depth + 1;
   }
 
   private send(data: string): void {
@@ -231,12 +248,13 @@ class VimEditor extends CustomEditor {
   }
 
   /** Move to a Vim f/F/t/T target. Searches only the current logical line. */
-  private find(find: Find): void {
+  private find(find: Find, repeated = false): void {
     const { line, col } = this.getCursor();
     const text = this.getLines()[line] ?? "";
-    const hit = find.direction === 1
-      ? text.indexOf(find.character, col + 1)
-      : text.lastIndexOf(find.character, col - 1);
+    // A repeated t or T already stands next to its target and looks for the next one.
+    const from = col + find.direction * (repeated && find.till ? 2 : 1);
+    if (from < 0) return;
+    const hit = find.direction === 1 ? text.indexOf(find.character, from) : text.lastIndexOf(find.character, from);
     if (hit < 0) return;
 
     // t stops just before its target; reverse T stops just after it.
@@ -256,57 +274,42 @@ class VimEditor extends CustomEditor {
   /** Replace the character(s) under the cursor without entering insert mode. */
   private replace(character: string): void {
     const { line, col } = this.getCursor();
-    const available = Math.max(0, (this.getLines()[line] ?? "").length - col);
-    const count = Math.min(available, Math.max(1, Number(this.count) || 1));
-    this.count = "";
-    this.pendingReplace = false;
-    if (count === 0) {
-      this.redraw();
-      return;
+    const available = [...this.editor.segment(this.getLines()[line]!.slice(col), "grapheme")].length;
+    if (available) {
+      this.repeat(() => {
+        this.send("\x1b[3~"); // Delete
+        this.send(character);
+      }, Math.min(available, this.repeats));
+      this.send("\x1b[D"); // Leave the cursor on the final replacement.
     }
+    this.normal();
+  }
 
-    for (let i = 0; i < count; i++) {
-      this.send("\x1b[3~"); // Delete
-      this.send(character);
-    }
-    this.send("\x1b[D"); // Leave the cursor on the final replacement.
+  private beginOperator(operator: Operator): void {
+    this.operator = operator;
+    this.operatorCount = this.repeats;
+    this.count = "";
     this.redraw();
   }
 
-  private deleteMotion(key: string): boolean {
-    const finish = (sequence: string) => {
-      this.repeat(() => this.send(sequence));
-      const change = this.operator === "change";
-      this.operator = undefined;
-      if (change) this.insert();
-      else this.redraw();
-    };
-
-    switch (key) {
-      case "d": // dd
-        // Delete the current line's contents and its following newline.
-        this.repeat(() => {
-          this.send("\x01"); // Ctrl-A
-          this.send("\x0b"); // Ctrl-K
-          this.send("\x1b[3~"); // Delete (joins next line when present)
-        });
-        {
-          const change = this.operator === "change";
-          this.operator = undefined;
-          if (change) this.insert(); else this.redraw();
-        }
-        return true;
-      // Use Kitty's unambiguous Alt-D sequence rather than ESC+d.  Pi enables
-      // the Kitty keyboard protocol in terminals that support it, where the
-      // legacy ESC+d sequence is deliberately not recognized as Alt-D.
-      case "w": case "e": finish("\x1b[100;3u"); return true; // Alt-D, delete word forward
-      case "b": finish("\x17"); return true; // Ctrl-W, delete word backward
-      case "$": finish("\x0b"); return true; // Ctrl-K
-      case "0": finish("\x15"); return true; // Ctrl-U
-      case "h": finish("\x7f"); return true;
-      case "l": finish("\x1b[3~"); return true;
-      default: return false;
+  private finishOperator(key: string): void {
+    const change = this.operator === "change";
+    const count = Math.min(10000, this.operatorCount * this.repeats);
+    this.operator = undefined;
+    this.count = "";
+    if (key === (change ? "c" : "d")) { // cc, dd: whole lines
+      const lines = this.getLines();
+      const { line } = this.getCursor();
+      const last = Math.min(lines.length, line + count) - 1;
+      this.editor.killRing.push(lines.slice(line, last + 1).join("\n"), { prepend: false });
+      this.selection = { kind: "visual line", anchor: { line: last, col: 0 } };
+      this.deleteSelection(change);
+      return;
     }
+    // Any other key cancels the operator, as Vim does.
+    const sequence = deletions[key];
+    if (sequence) this.repeat(() => this.send(sequence), count);
+    if (sequence && change) this.insert(); else this.redraw();
   }
 
   setText(text: string): void {
@@ -330,6 +333,7 @@ class VimEditor extends CustomEditor {
       return;
     }
 
+    data = decodePrintableKey(data) ?? data;
     if (!this.selection && this.scrollTranscript(data)) return;
 
     if (this.pendingFind) {
@@ -342,27 +346,14 @@ class VimEditor extends CustomEditor {
     }
 
     if (this.pendingReplace) {
-      if (data.length === 1 && data.charCodeAt(0) >= 32) {
-        this.replace(data);
-      } else {
-        this.pendingReplace = false;
-        this.count = "";
-        super.handleInput(data);
-      }
-      return;
+      if (!/\p{Cc}/u.test(data)) { this.replace(data); return; }
+      this.normal();
     }
 
     if (!this.operator && matchesKey(data, "ctrl+v")) {
       this.visual("visual block");
       return;
     }
-
-    if (matchesKey(data, "shift+v")) data = "V";
-    else if (matchesKey(data, "v")) data = "v";
-    else if (matchesKey(data, "shift+g")) data = "G";
-    else if (matchesKey(data, "g")) data = "g";
-    else if (matchesKey(data, "shift+h")) data = "H";
-    else if (matchesKey(data, "shift+l")) data = "L";
 
     // In Visual mode only movement/selection keys may reach the editor.
     if (this.selection) {
@@ -373,15 +364,8 @@ class VimEditor extends CustomEditor {
       if (matchesKey(data, "delete") || matchesKey(data, "backspace")) data = "d";
     }
     if (data.length !== 1 || data.charCodeAt(0) < 32) {
+      this.count = "";
       if (!this.selection) super.handleInput(data);
-      return;
-    }
-
-    if (this.operator) {
-      if (this.deleteMotion(data)) return;
-      // Invalid operator/motion: cancel it, as Vim does.
-      this.operator = undefined;
-      this.redraw();
       return;
     }
 
@@ -390,6 +374,7 @@ class VimEditor extends CustomEditor {
       this.redraw();
       return;
     }
+    if (this.operator) { this.finishOperator(data); return; }
 
     const wasG = this.pendingG;
     this.pendingG = false;
@@ -415,7 +400,7 @@ class VimEditor extends CustomEditor {
       if (data === "j" || data === "k") {
         const delta = data === "j" ? 1 : -1;
         if (this.selection.kind === "visual block") {
-          const line = this.getCursor().line + delta * (Number(this.count) || 1);
+          const line = this.getCursor().line + delta * this.repeats;
           this.count = "";
           this.moveBlockTo(Math.max(0, Math.min(this.getLines().length - 1, line)));
         } else {
@@ -428,6 +413,7 @@ class VimEditor extends CustomEditor {
       this.selection.blockColumn = undefined;
     }
 
+    if (!"hjklwbxXdcCr".includes(data)) this.count = ""; // Every other key ignores its count.
     switch (data) {
       case "i": this.insert(); return;
       case "a": this.send("\x1b[C"); this.insert(); return;
@@ -439,27 +425,26 @@ class VimEditor extends CustomEditor {
       case "l": this.repeat(() => this.send("\x1b[C")); return;
       case "w": this.repeat(() => this.send("\x1b[1;5C")); return; // Ctrl-Right
       case "b": this.repeat(() => this.send("\x1b[1;5D")); return; // Ctrl-Left
-      case "0": this.send("\x01"); return;
-      case "^": this.send("\x01"); return;
+      case "0": case "^": this.send("\x01"); return;
       case "$": this.send("\x05"); return;
       case "x": this.repeat(() => this.send("\x1b[3~")); return;
       case "X": this.repeat(() => this.send("\x7f")); return;
-      case "d": this.operator = "delete"; this.redraw(); return;
-      case "c": this.operator = "change"; this.redraw(); return;
-      case "C": this.operator = "change"; this.deleteMotion("$"); return;
+      case "d": this.beginOperator("delete"); return;
+      case "c": this.beginOperator("change"); return;
+      case "C": this.beginOperator("change"); this.finishOperator("$"); return;
       case "r": this.pendingReplace = true; this.redraw(); return;
       case "f": this.beginFind(1, false); return;
       case "F": this.beginFind(-1, false); return;
       case "t": this.beginFind(1, true); return;
       case "T": this.beginFind(-1, true); return;
-      case ";": if (this.lastFind) this.find(this.lastFind); return;
+      case ";": if (this.lastFind) this.find(this.lastFind, true); return;
       case ",":
-        if (this.lastFind) this.find({ ...this.lastFind, direction: this.lastFind.direction === 1 ? -1 : 1 });
+        if (this.lastFind) this.find({ ...this.lastFind, direction: this.lastFind.direction === 1 ? -1 : 1 }, true);
         return;
       case "o": this.send("\x05"); this.send("\x0a"); this.insert(); return;
       case "O": this.send("\x01"); this.send("\x0a"); this.send("\x1b[A"); this.insert(); return;
       case "u": this.send("\x1f"); return; // Ctrl-_, Pi's undo binding
-      default: this.count = ""; this.redraw(); return;
+      default: this.redraw(); return;
     }
   }
 

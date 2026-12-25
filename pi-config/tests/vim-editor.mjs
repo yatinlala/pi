@@ -13,14 +13,14 @@ const { CustomEditor } = await load('dist/modes/interactive/components/custom-ed
 const { KeybindingsManager } = await load('dist/core/keybindings.js');
 const { createChatViewport } = await load('dist/modes/interactive/chat-viewport.js');
 const tuiLib = await import(pathToFileURL(createRequire(path.resolve(pkg, 'package.json')).resolve('@earendil-works/pi-tui')).href);
-const { CURSOR_MARKER, renderFakeCursor, TuiAltScreen, TuiMainScreen, matchesKey, truncateToWidth, visibleWidth, setKeybindings, setKittyProtocolActive } = tuiLib;
+const { CURSOR_MARKER, renderFakeCursor, TuiAltScreen, TuiMainScreen, decodePrintableKey, matchesKey, truncateToWidth, visibleWidth, setKeybindings, setKittyProtocolActive } = tuiLib;
 const bindings = new KeybindingsManager(JSON.parse(fs.readFileSync(new URL('../keybindings.json', import.meta.url), 'utf8')));
 setKeybindings(bindings);
 const source = fs.readFileSync(new URL('../extensions/vim-editor.ts', import.meta.url), 'utf8')
   .replace(/^import .*;\n/gm, '').replace('export default function', 'function extension');
-const VimEditor = new Function('CURSOR_MARKER', 'renderFakeCursor', 'CustomEditor', 'matchesKey', 'truncateToWidth', 'visibleWidth',
-  stripTypeScriptTypes(source) + '; return VimEditor;')(CURSOR_MARKER, renderFakeCursor, CustomEditor, matchesKey, truncateToWidth, visibleWidth);
-const theme = { borderColor: s => s, selectList: {} };
+const VimEditor = new Function('CURSOR_MARKER', 'renderFakeCursor', 'CustomEditor', 'decodePrintableKey', 'matchesKey', 'truncateToWidth', 'visibleWidth',
+  stripTypeScriptTypes(source) + '; return VimEditor;')(CURSOR_MARKER, renderFakeCursor, CustomEditor, decodePrintableKey, matchesKey, truncateToWidth, visibleWidth);
+const theme = { borderColor: s => s, selectList: new Proxy({}, { get: () => s => s }) };
 
 function setup(fullscreen = true) {
   let input;
@@ -117,6 +117,43 @@ for (const kitty of [false, true]) {
     const wrapped = editor.render(7);
     assert(wrapped.slice(1).filter(row => row.includes('\x1b[100m')).length > 1, 'highlight follows soft wrapping');
     key('d'); check('', 'soft wrapping does not affect the deleted range');
+
+    // text, cursor (line, column), keys, expected text, then what one undo restores (default: the text)
+    const nav = (line, col) => ['v', 'g', 'g', '\x1b', ...'j'.repeat(line), '0', ...'l'.repeat(col)];
+    for (const [text, at, typed, expected, undone = text] of [
+      ['one\n\ntwo', [1, 0], ['d', 'd'], 'one\ntwo'],
+      ['one\ntwo', [1, 0], ['d', 'd'], 'one'],
+      ['one\ntwo\nthree', [0, 1], ['2', 'd', 'd'], 'three'],
+      ['one\ntwo', [0, 1], ['c', 'c'], '\ntwo'],
+      ['one two three', [0, 0], ['2', 'd', 'w'], ' three'],
+      ['one two three', [0, 0], ['d', '2', 'w'], ' three'],
+      ['a b c d e f', [0, 0], ['2', 'd', '2', 'w'], ' e f'],
+      ['one two', [0, 4], ['2', 'd', '0'], 'two'],
+      ['abcd', [0, 0], ['3', 'x'], 'd'],
+      ['abcd', [0, 0], ['3', 'r', 'z'], 'zzzd'],
+      ['👩‍💻a\nnext', [0, 0], ['9', 'r', 'z'], 'zz\nnext'],
+      ['abc', [0, 1], ['r', '👍'], 'a👍c'],
+      ['abc', [0, 1], ['r', '\x7f', 'x'], 'ac'],
+      ['abcd', [0, 2], ['3', '^', 'x'], 'bcd'],
+      ['a x b x', [0, 0], ['t', 'x', ';', 'x'], 'a x bx'],
+      ['abc', [0, 0], ['T', 'a', 'x'], 'bc'],
+      // xterm's modifyOtherKeys form of a shifted key
+      ['one two', [0, 4], ['\x1b[27;2;67~'], 'one '],
+      ['one', [0, 0], ['\x1b[27;2;90~', 'x'], 'ne'],
+    ]) {
+      draftAt(text, ...nav(...at)); keys(...typed);
+      const label = `${JSON.stringify(typed.join(''))} at ${at} in ${JSON.stringify(text)}`;
+      check(expected, label); keys('\x1b', 'u'); check(undone, `${label} is one undo step`);
+    }
+    draftAt('one\ntwo', 'V', 'g', 'g', '\x1b'); keys('d', 'd', '\x19');
+    check('onetwo', 'Ctrl-Y yanks the line dd deleted');
+    draftAt('abc'); keys(...'9'.repeat(6), 'l'); check('abc', 'a huge count does not hang');
+    editor.setAutocompleteProvider({ getSuggestions: async () => ({ prefix: '/', items: [{ value: 'a', label: 'a' }] }) });
+    editor.setText(''); keys('i', '/');
+    await new Promise(setImmediate);
+    assert(editor.isShowingAutocomplete()); key('\x1b');
+    assert(!editor.isShowingAutocomplete(), 'Escape closes the completion menu');
+    editor.setText('');
     console.log(`PASS Visual modes (Kitty ${kitty ? 'on' : 'off'}): movement, highlighting, delete/change, undo, Unicode, paste markers`);
     console.log(`PASS real fullscreen input routing (Kitty ${kitty ? 'on' : 'off'}): scrolling, counts, draft preservation, Ctrl-Backspace, undo, operators, Escape, releases, overlays`);
   } finally { tui.stop(); }
