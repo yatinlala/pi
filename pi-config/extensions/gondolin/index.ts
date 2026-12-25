@@ -56,33 +56,15 @@ function resolveConfigSource(): string | undefined {
 	}
 }
 
-function stripAtPrefix(value: string): string {
-	return value.startsWith("@") ? value.slice(1) : value;
-}
-
-function toPosix(value: string): string {
-	return value.split(path.sep).join(path.posix.sep);
-}
-
 function isInsideHostPath(root: string, value: string): boolean {
 	const relativePath = path.relative(root, value);
 	return relativePath === "" || (!relativePath.startsWith("..") && !path.isAbsolute(relativePath));
 }
 
-function hostPathToGuest(localCwd: string, hostPath: string): string {
-	const relativePath = path.relative(localCwd, hostPath);
-	if (!isInsideHostPath(localCwd, hostPath)) return toPosix(hostPath);
-	return relativePath ? path.posix.join(GUEST_WORKSPACE, toPosix(relativePath)) : GUEST_WORKSPACE;
-}
-
 function toGuestPath(localCwd: string, inputPath: string): string {
-	const trimmed = stripAtPrefix(inputPath.trim());
-	if (!trimmed) return GUEST_WORKSPACE;
-	if (path.isAbsolute(trimmed)) {
-		if (isInsideHostPath(localCwd, trimmed)) return hostPathToGuest(localCwd, trimmed);
-		return path.posix.resolve("/", toPosix(trimmed));
-	}
-	return path.posix.resolve(GUEST_WORKSPACE, toPosix(trimmed));
+	const target = inputPath.trim().replace(/^@/, "");
+	const isHostPath = path.isAbsolute(target) && isInsideHostPath(localCwd, target);
+	return path.resolve(GUEST_WORKSPACE, isHostPath ? path.relative(localCwd, target) : target);
 }
 
 const imageTypes: Record<string, string | undefined> = {
@@ -99,7 +81,7 @@ function createGondolinReadOps(vm: VM, localCwd: string): ReadOperations {
 		access: async (filePath) => {
 			await vm.fs.access(toGuestPath(localCwd, filePath));
 		},
-		detectImageMimeType: async (filePath) => imageTypes[path.posix.extname(filePath.trim()).toLowerCase()],
+		detectImageMimeType: async (filePath) => imageTypes[path.extname(filePath.trim()).toLowerCase()],
 		async *createReadStream(filePath, { signal }) {
 			yield* await vm.fs.readFileStream(toGuestPath(localCwd, filePath), { signal });
 		},
@@ -627,9 +609,9 @@ except DDGSException as error:
 		const skillLocations = new Map<string, string>();
 		for (const { filePath } of event.systemPromptOptions.skills ?? []) {
 			if (isInsideHostPath(localCwd, filePath)) {
-				skillLocations.set(escapeXml(filePath), escapeXml(hostPathToGuest(localCwd, filePath)));
+				skillLocations.set(escapeXml(filePath), escapeXml(toGuestPath(localCwd, filePath)));
 			} else if (configSource && isInsideHostPath(configSource, filePath)) {
-				skillLocations.set(escapeXml(filePath), escapeXml(path.posix.join(GUEST_CONFIG, toPosix(path.relative(configSource, filePath)))));
+				skillLocations.set(escapeXml(filePath), escapeXml(path.join(GUEST_CONFIG, path.relative(configSource, filePath))));
 			}
 		}
 		const guestPrompt = systemPrompt.replace(/<location>([^<]*)<\/location>/g, (tag, location: string) => {
