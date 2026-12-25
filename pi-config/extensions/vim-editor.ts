@@ -1,5 +1,5 @@
 import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { CURSOR_MARKER, decodePrintableKey, renderFakeCursor, matchesKey, truncateToWidth, visibleWidth, type KeybindingsManager, type KeyId, type TuiAltScreen } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, decodePrintableKey, renderFakeCursor, matchesKey, truncateToWidth, visibleWidth, type TuiAltScreen } from "@earendil-works/pi-tui";
 
 type Mode = "normal" | "insert";
 type Operator = "delete" | "change" | undefined;
@@ -12,7 +12,6 @@ type Range = { start: number; end: number };
 // Keep access to the installed editor's runtime API in one place.
 type VisualLayout = { rows: { logicalLine: number; startCol: number; length: number }[] };
 type EditorInternals = {
-  keybindings: KeybindingsManager;
   state: { lines: string[]; cursorLine: number; cursorCol: number };
   jumpMode: "forward" | "backward" | null;
   historyIndex: number;
@@ -63,16 +62,8 @@ const deletions: Record<string, ((editor: EditorInternals) => void) | undefined>
   l: (editor) => editor.handleForwardDelete(),
 };
 
-/** Normal and Visual mode keys. Pi keeps unknown names in keybindings.json for extensions. */
-const tabKeys: { action: string; fallback: KeyId; step: number }[] = [
-  { action: "vim.tab.next", fallback: "shift+l", step: 1 },
-  { action: "vim.tab.previous", fallback: "shift+h", step: -1 },
-];
-
 /** A pragmatic Vim layer over Pi's normal editor. */
 class VimEditor extends CustomEditor {
-  /** Switch tabs. The gondolin extension listens for this. */
-  moveTab?: (step: number) => void;
   private mode: Mode = "insert";
   private operator: Operator;
   private operatorCount = 1;
@@ -279,19 +270,6 @@ class VimEditor extends CustomEditor {
     else editor.moveToLineEnd();
   }
 
-  /** Switch tabs if `data` is a tab key. The configuration is read here because /reload updates it after creating the editor. */
-  private switchTab(data: string): boolean {
-    const configured = this.editor.keybindings.getUserBindings();
-    const tab = tabKeys.find(({ action, fallback }) =>
-      [configured[action] ?? fallback].flat().some((key) => matchesKey(data, key)));
-    if (!tab) return false;
-    this.pendingG = false;
-    this.count = "";
-    this.redraw();
-    this.moveTab?.(tab.step);
-    return true;
-  }
-
   /** Move to a Vim f/F/t/T target. Searches only the current logical line. */
   private find(find: Find, repeated = false): void {
     const { line, col } = this.getCursor();
@@ -380,7 +358,6 @@ class VimEditor extends CustomEditor {
     }
 
     data = decodePrintableKey(data) ?? data;
-    if (!this.operator && !this.pendingFind && !this.pendingReplace && this.switchTab(data)) return;
     if (!this.selection && this.scrollTranscript(data)) return;
 
     if (this.pendingFind) {
@@ -547,10 +524,6 @@ class VimEditor extends CustomEditor {
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
-    ctx.ui.setEditorComponent((tui, theme, keybindings) => {
-      const editor = new VimEditor(tui, theme, keybindings);
-      editor.moveTab = (step) => pi.events.emit("tab:move", step);
-      return editor;
-    });
+    ctx.ui.setEditorComponent((tui, theme, keybindings) => new VimEditor(tui, theme, keybindings));
   });
 }

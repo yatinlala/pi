@@ -87,7 +87,7 @@ const server = createServer(async (req, res) => {
 	const content = Array.from({ length: 90 }, (_, i) => `Line ${i + 1} of MAIN`).join("\n");
 	const call = { index: 0, id: `s${prompts.length}`, type: "function", function: { name: "subagent", arguments: delegate?.[1] } };
 	for (const [delta, finish_reason] of [
-		[delegate ? { role: "assistant", tool_calls: [call] } : { role: "assistant", content: last.role === "tool" ? "DELEGATED" : content }, null],
+		[delegate ? { role: "assistant", tool_calls: [call] } : { role: "assistant", content: last.role === "tool" || data.includes("REPORT_3") ? "DELEGATED" : content }, null],
 		[{}, delegate ? "tool_calls" : "stop"],
 	]) {
 		const event = {
@@ -141,7 +141,7 @@ try {
 	);
 	await writeFile(
 		join(config, "keybindings.json"),
-		JSON.stringify({ "app.interrupt": "ctrl+q", "gondolin.tab.previous": "alt+h" }),
+		JSON.stringify({ "app.interrupt": "ctrl+q" }),
 	);
 	const binary = resolve(process.argv[2] ?? "build/pi-extensions");
 	const args = ["--no-session", "-e", resolve("scripts/gondolin/tab-probe.ts"), "--provider", "mock", "--model", "local"];
@@ -153,7 +153,7 @@ try {
 		type("first");
 		await see(/Line 90 of MAIN/);
 
-		type("/attach claude");
+		type("/tab claude");
 		await see(/\[Claude · a1\]/, /INSERT/);
 		type("tools");
 		await see(/Ran 1 shell command\n/, /OLD_LINE/, /NEW_LINE/, /Read 1 file\n/, /WebFetch/, /FETCH_FAILED/, /SECOND_STREAM/, /42\.0%/);
@@ -178,14 +178,14 @@ try {
 		const restored = await see(/main draft[\s\S]*NORMAL/);
 		assert.ok(restored.includes(anchor), restored);
 		assert.doesNotMatch(restored, /SECOND_STREAM/);
-		keys("M-j");
+		keys("M-l");
 		await see(/\[Claude · a1\]/, /SECOND_STREAM_FINISHED/, /ANSWER<queued>/, /ANSWER<child draft>/);
 		assert.deepEqual(prompts, ["tools", "queued", "child draft"]);
 		keys("Escape");
 		await see(/NORMAL/);
-		keys("H");
+		keys("M-h");
 		await see(inMain, /NORMAL/);
-		keys("L");
+		keys("M-l");
 		await see(/\[Claude · a1\]/);
 		keys("i");
 		await see(/INSERT/);
@@ -236,13 +236,13 @@ try {
 		type("after bash");
 		await see(/ANSWER<[\s\S]*after bash>/);
 		assert.match(prompts.at(-1), /GUEST_ONLY[\s\S]*\+after bash$/);
-		type("/attach nope");
+		type("/tab nope");
 		await see(/Unknown conversation nope/);
 		console.log("PASS: guest-only shell and fixed history");
 
 		type("hang");
 		await see(/sleep 99/);
-		type("/attach claude");
+		type("/tab claude");
 		await see(/\[Claude · a2\]/);
 		type("blocked");
 		await see(/Claude is busy in a1/, /blocked/);
@@ -251,7 +251,7 @@ try {
 		keys("d", "d", "i");
 		type("/close");
 		await see(inMain, /main draft/, /Claude · a1 …/);
-		keys("M-j");
+		keys("M-l");
 		await see(/\[Claude · a1 …\]/);
 		type("/close");
 		await see(noTabs, /main draft/);
@@ -261,7 +261,7 @@ try {
 		);
 		keys("d", "d", "i");
 		for (let i = 3; i < 7; i++) {
-			type("/attach claude");
+			type("/tab claude");
 			await see(new RegExp(`\\[Claude · a${i}\\]`), /INSERT/);
 			type(`turn ${i}`);
 			await see(new RegExp(`ANSWER<turn ${i}>`));
@@ -269,7 +269,7 @@ try {
 			if (i % 2 === 0) {
 				// /reset is a main command. Claude receives the text here.
 				await see(/ANSWER<\/reset>/);
-				type("/detach");
+				type("/tab main");
 				await see(inMain);
 				type("/reset");
 			}
@@ -284,7 +284,7 @@ try {
 		assert.ok(!prompts.includes("blocked"));
 		console.log("PASS: closing during a turn, repeated tabs and reset release their listeners");
 
-		type("/attach claude");
+		type("/tab claude");
 		await see(/\[Claude · a7\]/, /INSERT/);
 		type("hang");
 		await see(/sleep 99/);
@@ -312,6 +312,27 @@ try {
 		await see(/● Subagent\(claude, background: report later\)\n  ⎿ {8}Started a9 /);
 		await see(/REPORT_3/);
 		console.log("PASS: subagent calls show their scope, result, failure and background start");
+
+		delegate({ agent: "claude", background: true, task: "hang" });
+		await see(/Started a10 /, /\/tab a10/);
+		type("/tab a10");
+		await see(/\[Claude · a10 …\]/, /sleep 99/);
+		keys("C-q");
+		await see(/\[Claude · a10\]/);
+		await until(
+			() => cancelled === 3,
+			() => "The interrupted subagent kept running",
+		);
+		type("resumed");
+		await see(/ANSWER<resumed>/);
+		type("/tab main");
+		await see(inMain);
+		assert.doesNotMatch(frame, /Failed/);
+		type("/close a10");
+		await see(noTabs);
+		type("/tab claude");
+		await see(/\[Claude · a11\]/, /INSERT/);
+		console.log("PASS: a tab opens during a delegated turn and interrupts it without waking main");
 		type("/quit");
 		await shutdown.promise;
 		await until(

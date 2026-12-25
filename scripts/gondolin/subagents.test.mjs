@@ -19,7 +19,9 @@ const wait = (pending, turns) => (_context, options) => {
 	turns?.push(options.signal);
 	return Promise.race([
 		pending.promise.then(answer),
-		new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(new Error("aborted")))),
+		new Promise((resolve) =>
+			options.signal.addEventListener("abort", () => resolve(fauxAssistantMessage("", { stopReason: "aborted" }))),
+		),
 	]);
 };
 
@@ -58,7 +60,6 @@ async function harness(replies, tools = []) {
 			update() {},
 			has: (key) => opened.has(key),
 			select() {},
-			detach() {},
 			async open(_ctx, key, runtime) {
 				opened.set(key, runtime);
 			},
@@ -80,8 +81,8 @@ async function harness(replies, tools = []) {
 	handlers.session_start({}, ctx);
 	return {
 		call: (params, signal) => tool.execute("id", { task: "review", ...params }, signal, undefined, ctx),
-		attach: (key) => commands.attach(key, ctx),
-		subagents: (args) => commands.subagents(args, ctx),
+		tab: (key) => commands.tab(key, ctx),
+		close: (id) => commands.close(id, ctx),
 		ctx,
 		opened,
 		modes,
@@ -146,7 +147,6 @@ test("background work outlives the launching turn and wakes the parent once", as
 	assert.match(result.content[0].text, /Started a1/);
 	await assert.rejects(h.call({ id: "a1" }), /busy/);
 	await assert.rejects(h.call({ agent: "claude" }), /already running/);
-	await assert.rejects(h.attach("a1"), /busy/);
 	parent.abort();
 	await tick();
 	assert.deepEqual(h.messages, []);
@@ -156,7 +156,7 @@ test("background work outlives the launching turn and wakes the parent once", as
 });
 
 test("stopping and VM teardown cancel the child and suppress late replies", async () => {
-	for (const action of ["subagents", "closeAll"]) {
+	for (const action of ["close", "closeAll"]) {
 		const turns = [];
 		const pending = Promise.withResolvers();
 		const h = await harness([wait(pending, turns)]);
@@ -165,13 +165,13 @@ test("stopping and VM teardown cancel the child and suppress late replies", asyn
 		await h.call({ agent: "pi", background: true });
 		while (!turns.length) await tick();
 		assert.equal(widgets.size, 1);
-		await h[action]("stop");
+		await h[action]("a1");
 		assert.ok(turns[0].aborted);
 		pending.resolve("late");
 		await tick();
 		assert.deepEqual(h.messages, []);
 		assert.equal(widgets.size, 0);
-		if (action === "closeAll") await assert.rejects(h.call({ id: "a1" }), /Unknown conversation/);
+		await assert.rejects(h.call({ id: "a1" }), /Unknown conversation/);
 	}
 });
 
@@ -180,7 +180,7 @@ test("a tab continues the delegated session without approval or waking the paren
 	await assert.rejects(h.call({}), /either agent or id/);
 	await assert.rejects(h.call({ agent: "pi", id: "a1" }), /either agent or id/);
 	await h.call({ agent: "pi" });
-	await h.attach("a1");
+	await h.tab("a1");
 	const { session } = h.opened.get("a1");
 	await session.prompt("private follow-up");
 	assert.deepEqual(
@@ -195,15 +195,13 @@ test("the model can never reach an interactive conversation, and stopping one le
 	const second = Promise.withResolvers();
 	const turns = [];
 	const h = await harness([wait(first, turns), wait(second, turns)]);
-	await h.attach("pi");
-	await h.subagents("name a1 review");
-	for (const id of ["a1", "review"]) await assert.rejects(h.call({ id }), /user-only/);
+	await h.tab("pi");
+	await assert.rejects(h.call({ id: "a1" }), /user-only/);
 	const direct = h.opened.get("a1").session.prompt("first");
 	while (turns.length < 1) await tick();
 	await h.call({ agent: "pi", background: true });
 	while (turns.length < 2) await tick();
-	await assert.rejects(h.subagents("name a2 review"), /unused/);
-	await h.subagents("stop review");
+	await h.close("a1");
 	await direct;
 	assert.deepEqual(
 		turns.map((signal) => signal.aborted),
@@ -212,6 +210,19 @@ test("the model can never reach an interactive conversation, and stopping one le
 	second.resolve("done");
 	assert.match(await h.report, /done/);
 	assert.equal(h.messages.length, 1);
+});
+
+test("interrupting a delegated turn in its tab is not reported to the parent", async () => {
+	const turns = [];
+	const h = await harness([wait(Promise.withResolvers(), turns), answer("continued")]);
+	await h.call({ agent: "pi", background: true });
+	while (!turns.length) await tick();
+	await h.tab("a1");
+	const { session } = h.opened.get("a1");
+	await session.abort();
+	await tick();
+	assert.deepEqual(h.messages, []);
+	assert.match((await h.call({ id: "a1" })).content[0].text, /continued/);
 });
 
 test("failures are delivered once without retry, and cancelled calls never launch", async () => {

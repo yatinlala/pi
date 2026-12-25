@@ -185,21 +185,6 @@ for (const [kitty, config] of [[false, userBindings], [true, userBindings], [fal
       draftAt('abc', '0', '\x1d', 'l', 'i'); key('c'); check('acbc', 'a motion cancels a pending character jump');
     }
 
-    const moves = [];
-    editor.moveTab = (step) => moves.push(step);
-    const moved = (expected, message) => assert.deepEqual(moves.splice(0), expected, message);
-    draftAt('one HL', '0', 'H', 'L', '\x1b[27;2;76~'); moved([-1, 1, 1], 'H and L switch tabs by default');
-    keys('f', 'H'); assert.equal(editor.getCursor().col, 4, 'f takes a tab key as its target');
-    keys('r', 'L'); check('one LL', 'r takes a tab key as its replacement');
-    keys('d', 'H'); check('one LL', 'a tab key cancels an operator'); moved([]);
-    keys('v', 'L'); assert(editor.render(100).at(-1).includes('VISUAL')); keys('\x1b', '3', 'L', '0', 'x');
-    check('ne LL', 'a tab key discards its count'); moved([1, 1]);
-    key('i'); keys('H'); check('Hne LL', 'Insert mode types tab keys'); moved([]);
-    // The bindings change under a live editor, as in /reload.
-    bindings.setUserBindings({ ...config, 'vim.tab.next': ['shift+j', 'alt+x', ']'], 'vim.tab.previous': [] });
-    keys('\x1b', 'J', kitty ? '\x1b[120;3u' : '\x1bx', ']', 'H', 'L');
-    moved([1, 1, 1], 'configured keys replace the defaults and take precedence over scrolling');
-    bindings.setUserBindings(config);
     draftAt('abc'); keys(...'9'.repeat(6), 'l'); check('abc', 'a huge count does not hang');
     editor.setAutocompleteProvider({ getSuggestions: async () => ({ prefix: '/', items: [{ value: 'a', label: 'a' }] }) });
     editor.setText(''); keys('i', '/');

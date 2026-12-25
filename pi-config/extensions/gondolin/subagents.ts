@@ -40,7 +40,6 @@ export type Setup = {
 };
 type Conversation = {
 	id: string;
-	name?: string;
 	mode: Mode;
 	agent: Backend;
 	target: string;
@@ -61,8 +60,8 @@ export function registerSubagents(
 	let sequence = 0;
 
 	function lookup(id: string) {
-		const session = sessions.get(id) ?? [...sessions.values()].find((s) => s.name === id);
-		if (!session) throw new Error(`Unknown conversation ${id}. Use /subagents to list this session's conversations.`);
+		const session = sessions.get(id);
+		if (!session) throw new Error(`Unknown conversation ${id}. Use /tab to list this session's conversations.`);
 		return session;
 	}
 
@@ -128,7 +127,7 @@ export function registerSubagents(
 			function paint() {
 				timer = undefined;
 				if (!stop.aborted)
-					ctx.ui.setWidget(key, [`${label} · /subagents stop ${session.id}`, ...preview.split("\n").slice(-5)]);
+					ctx.ui.setWidget(key, [`${label} · /tab ${session.id}`, ...preview.split("\n").slice(-5)]);
 			}
 			function progress(kind: "text" | "thinking" | "tool", chunk: string) {
 				if (kind !== previous || kind === "tool") preview += `\n${kind === "thinking" ? "Thinking: " : ""}`;
@@ -154,6 +153,9 @@ export function registerSubagents(
 				stop.throwIfAborted();
 				const message = child.messages.at(-1);
 				if (message?.role !== "assistant") throw new Error(`${session.agent} returned no answer`);
+				// The user interrupted the turn in its tab.
+				if (message.stopReason === "aborted") job.abort();
+				stop.throwIfAborted();
 				if (message.stopReason !== "stop") throw new Error(message.errorMessage || `Stopped: ${message.stopReason}`);
 				const cut = truncateHead(stripVTControlCharacters(contentText(message.content)).trim());
 				if (!cut.content) throw new Error(`${session.agent} returned no answer`);
@@ -188,7 +190,7 @@ export function registerSubagents(
 		parameters: Type.Object(
 			{
 				agent: Type.Optional(Type.Union([Type.Literal("claude"), Type.Literal("pi")])),
-				id: Type.Optional(Type.String({ pattern: "^[a-z][a-z0-9-]{0,31}$" })),
+				id: Type.Optional(Type.String({ pattern: "^a\\d+$" })),
 				task: Type.String({ minLength: 1, pattern: "\\S" }),
 				background: Type.Optional(Type.Boolean()),
 				write: Type.Optional(Type.Boolean({ description: "Claude only. Allow guest commands and workspace edits for this task." })),
@@ -210,53 +212,32 @@ export function registerSubagents(
 				const text = background ? answer : `${session.id} (${session.agent}):\n${answer}`;
 				return { content: [{ type: "text", text }], details: { id: session.id, agent: session.agent } };
 			} catch (error) {
-				if (agent) await remove(session);
+				if (agent && !tabs.has(session.id)) await remove(session);
 				throw error;
 			}
-		},
-	});
-
-	function stop(session: Conversation) {
-		if (session.job) session.job.abort();
-		else void session.runtime.session.abort();
-	}
-	pi.registerCommand("subagents", {
-		description: "List, name or stop conversations: /subagents [name id alias | stop [id]]",
-		async handler(args, ctx) {
-			const [action, id, name, extra] = args.trim().split(/\s+/);
-			if (action === "stop" && !name) {
-				if (id) stop(lookup(id));
-				else for (const session of sessions.values()) stop(session);
-			} else if (action === "name" && id && name && !extra) {
-				if (
-					!/^[a-z][a-z0-9-]{0,31}$/.test(name) ||
-					/^(a\d+|pi|claude)$/.test(name) ||
-					[...sessions.values()].some((s) => s.name === name)
-				)
-					throw new Error("Choose an unused lowercase name, not a backend or ID.");
-				lookup(id).name = name;
-			} else if (action) throw new Error("Usage: /subagents [stop [id] | name id alias]");
-			const rows = [...sessions.values()].map(
-				(s) => `${s.id} ${s.name ?? ""} ${s.target} ${s.mode} ${busy(s) ? "busy" : "idle"}: ${s.task.slice(0, 120)}`,
-			);
-			ctx.ui.notify(rows.join("\n") || "No subagent conversations.", "info");
 		},
 	});
 
 	/** Commands and shortcuts of one tab. `id` is unset in main. */
 	function registerTabCommands(api: ExtensionAPI, main: () => ExtensionContext, id?: string) {
 		tabs.bindKeys(api);
-		api.registerCommand("attach", {
-			description: "Open a tab: /attach claude or pi starts a conversation, /attach a1 returns to one",
-			async handler(args) {
+		api.registerCommand("tab", {
+			description: "Open a conversation: /tab claude or pi starts one, /tab a1 or main switches, /tab lists them",
+			async handler(args, view) {
+				const key = args.trim();
+				if (!key) {
+					const rows = [...sessions.values()].map(
+						(s) => `${s.id} ${s.target} ${s.mode} ${busy(s) ? "busy" : "idle"}: ${s.task.slice(0, 120)}`,
+					);
+					view.ui.notify(rows.join("\n") || "No conversations. Start one with /tab claude or /tab pi.", "info");
+					return;
+				}
 				const ctx = main();
 				if (ctx.mode !== "tui") throw new Error("Tabs require interactive Pi.");
-				const key = args.trim();
+				if (key === "main") return tabs.select();
 				if (key !== "pi" && key !== "claude") {
 					const session = lookup(key);
-					if (tabs.has(session.id)) return tabs.select(session.id);
-					if (busy(session)) throw new Error(`${session.id} is busy. Attach when its turn ends.`);
-					return show(session, ctx);
+					return tabs.has(session.id) ? tabs.select(session.id) : show(session, ctx);
 				}
 				const session = await open(key, "interactive", ctx);
 				await show(session, ctx).catch(async (error) => {
@@ -265,21 +246,18 @@ export function registerSubagents(
 				});
 			},
 		});
-		api.registerCommand("detach", {
-			description: "Return to the main tab and leave this one running",
-			handler: async () => tabs.detach(),
-		});
 		api.registerCommand("close", {
-			description: "Stop and discard the conversation in this tab",
-			async handler() {
-				if (!id) throw new Error("This is the main session. Use /quit to exit.");
-				await remove(lookup(id));
+			description: "Stop and discard this tab's conversation, or another one: /close a1",
+			async handler(args) {
+				const key = args.trim() || id;
+				if (!key) throw new Error("This is the main session. Use /close a1, or /quit to exit.");
+				await remove(lookup(key));
 			},
 		});
 	}
 	function show(session: Conversation, ctx: ExtensionContext) {
 		const agent = session.mode === "implementation" ? "Claude (write)" : session.agent === "claude" ? "Claude" : "Pi";
-		return tabs.open(ctx, session.id, session.runtime, () => `${agent} · ${session.name ?? session.id}`);
+		return tabs.open(ctx, session.id, session.runtime, () => `${agent} · ${session.id}`);
 	}
 
 	let context: ExtensionContext;
@@ -358,7 +336,7 @@ export async function createRuntime(
 /** The backend owns the conversation, so Pi must not replace, rewrite or reroute it. */
 function keepHistory(child: ExtensionAPI, { provider, id }: Model) {
 	const refuse = (_event: unknown, ctx: ExtensionContext) => {
-		ctx.ui.notify("This conversation's history is fixed. Start another with /attach.", "warning");
+		ctx.ui.notify("This conversation's history is fixed. Start another with /tab.", "warning");
 		return { cancel: true };
 	};
 	child.on("session_before_switch", refuse);

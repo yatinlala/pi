@@ -1,17 +1,21 @@
 // Show several live Pi sessions in one terminal. Every tab keeps its own InteractiveMode, editor and scroll position.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
+	type AgentSessionEvent,
 	type AgentSessionRuntime,
 	type ExtensionAPI,
 	type ExtensionContext,
-	getAgentDir,
 	InteractiveMode,
 } from "@earendil-works/pi-coding-agent";
-import { type Component, type KeyId, ProcessTerminal, type TuiAltScreen, truncateToWidth, VStack } from "@earendil-works/pi-tui";
+import { type Component, ProcessTerminal, type TuiAltScreen, truncateToWidth, VStack } from "@earendil-works/pi-tui";
 
 // Pi has no public API for these. Keep every private access in this file.
-type ModeInternals = { ui: TuiAltScreen; shutdown(): Promise<void>; unregisterSignalHandlers(): void };
+type ModeInternals = {
+	ui: TuiAltScreen;
+	streamingComponent?: Component;
+	shutdown(): Promise<void>;
+	unregisterSignalHandlers(): void;
+	handleEvent(event: AgentSessionEvent): Promise<void>;
+};
 type TuiInternals = { layoutRoot?: Component };
 
 type Tab = {
@@ -138,12 +142,9 @@ export function createTabs() {
 		has: (id: string) => children.has(id),
 		update,
 		close,
-		/** Switch to main without stopping any work. */
-		detach() {
-			if (main) select(main);
-		},
-		select(id: string) {
-			const tab = children.get(id);
+		/** Switch to a tab, or to main without an ID. The other tabs keep running. */
+		select(id?: string) {
+			const tab = id === undefined ? main : children.get(id);
 			if (tab) select(tab);
 		},
 		async open(ctx: ExtensionContext, id: string, runtime: AgentSessionRuntime, label: () => string) {
@@ -176,6 +177,14 @@ export function createTabs() {
 				internals.unregisterSignalHandlers();
 				mount(tab);
 				await ready;
+				// The view missed the start of a turn that is already running.
+				if (runtime.session.isStreaming) await internals.handleEvent({ type: "turn_start" });
+				const message = runtime.session.state.streamingMessage;
+				if (message?.role === "assistant" && !internals.streamingComponent) {
+					await internals.handleEvent({ type: "message_start", message });
+					const assistantMessageEvent = { type: "start", partial: message } as const;
+					await internals.handleEvent({ type: "message_update", message, assistantMessageEvent });
+				}
 			} catch (error) {
 				await close(id);
 				throw error;
@@ -195,19 +204,8 @@ export function createTabs() {
 				const next = tabs[(tabs.indexOf(active!) + step + tabs.length) % tabs.length];
 				if (next) select(next);
 			};
-			// H and L in the Vim editor's Normal mode.
-			pi.events.on("tab:move", (step) => move(step as number));
-			for (const [action, fallback, step] of [
-				["gondolin.tab.next", "alt+j", 1],
-				["gondolin.tab.previous", "alt+k", -1],
-			] as const) {
-				for (const key of configuredKeys(action, fallback)) {
-					pi.registerShortcut(key, {
-						description: `${step > 0 ? "Next" : "Previous"} tab`,
-						handler: () => move(step),
-					});
-				}
-			}
+			pi.registerShortcut("alt+h", { description: "Previous tab", handler: () => move(-1) });
+			pi.registerShortcut("alt+l", { description: "Next tab", handler: () => move(1) });
 		},
 	};
 }
@@ -215,14 +213,3 @@ export type Tabs = ReturnType<typeof createTabs>;
 
 /** Marks the layout that already has the tab strip. */
 class Mounted extends VStack {}
-
-/** Pi ignores unknown names in keybindings.json, so extensions can keep theirs there. */
-function configuredKeys(action: string, fallback: KeyId): KeyId[] {
-	let config: Record<string, KeyId | KeyId[] | undefined> = {};
-	try {
-		config = JSON.parse(readFileSync(join(getAgentDir(), "keybindings.json"), "utf8"));
-	} catch {
-		// Pi itself reports an invalid file.
-	}
-	return [config[action] ?? fallback].flat();
-}

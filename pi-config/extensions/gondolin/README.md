@@ -37,9 +37,9 @@ confirmation dialog and time out after ten minutes. Background results return to
 session automatically. Each new conversation gets a short ID such as `a1`.
 Use `subagent({ id: "a1", task: "Check the second finding again" })` to follow
 up. Supply either `agent` or `id`. A busy conversation cannot accept another turn.
-`/subagents` lists conversations. `/subagents name a1 review` assigns an alias
-usable as `id` or with `/attach`. `/subagents stop review` cancels that turn;
-`/subagents stop` cancels all turns. Start independent background reviews in
+`/tab` lists conversations. `/tab a1` opens one in a tab, also during its turn, where the
+`app.interrupt` key cancels the turn. `/close a1` stops and discards it. Start independent
+background reviews in
 separate calls to run them concurrently. The TUI previews recent text, thinking
 when available, and tool activity. Only the answer is returned to the parent.
 
@@ -67,7 +67,7 @@ prompt that Claude received: after an error, send another message.
 
 ### Tabs
 
-`/attach claude` opens a new Opus conversation in its own tab, and `/attach pi`
+`/tab claude` opens a new Opus conversation in its own tab, and `/tab pi`
 a read-only Pi one. Select a non-Claude-Code model before starting a Pi conversation. Every tab is a normal Pi session with Pi's editor, transcript,
 tool cards and footer. The strip at the top lists the tabs: `…` marks a running
 turn, `•` a result or a question that you have not seen. Tabs need the fullscreen
@@ -75,17 +75,14 @@ TUI mode (`/settings`).
 
 | Input | Effect |
 | --- | --- |
-| H, L in Normal and Visual mode | Previous, next tab |
-| Alt+K, Alt+J | The same in any mode |
-| `/attach a1` | Return to a conversation by ID or alias, also a delegated one |
-| `/detach` | Return to main. The tab keeps running. |
-| `/close` | Stop and discard this tab's conversation |
+| Alt+H, Alt+L | Previous, next tab |
+| `/tab a1` | Open a conversation by ID, also a delegated one |
+| `/tab main` | Return to main. The tab keeps running. |
+| `/close` | Stop and discard this tab's conversation. `/close a1` does it from anywhere. |
 | `app.interrupt` key | Interrupt the turn, as in main |
 | `/quit` | Exit Pi with all tabs |
 
-Set `gondolin.tab.next` and `gondolin.tab.previous` in `keybindings.json` to change
-Alt+J and Alt+K. `vim.tab.next` (default `shift+l`) and `vim.tab.previous` (default
-`shift+h`) replace L and H. `[]` disables a key. Conversations last until `/close`, VM stop or reset, `/reload` or exit.
+Conversations last until `/close`, VM stop or reset, `/reload` or exit.
 A tab cannot fork, compact, switch models or start another session.
 
 Claude has its own tools in the guest, including Bash, Edit and Write. They run
