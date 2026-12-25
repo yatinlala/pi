@@ -1,4 +1,4 @@
-// Dense shell and file tool rows, with a continuous highlight when expanded. Finished lookups in a row share a line that opens and closes.
+// Dense shell and file tool rows, with a continuous highlight when expanded. Neighbouring lookups share one line, as in Claude Code.
 import { stripVTControlCharacters } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
@@ -11,17 +11,15 @@ function clean(text: string): string {
 	return stripVTControlCharacters(text).replaceAll("\t", "    ").replace(/(?!\n)[\p{Cc}\p{Bidi_Control}]/gu, "");
 }
 
-function rows(theme: Theme, expanded: boolean, layout: (width: number) => string[], call?: Call, header?: () => string | undefined) {
+function rows(theme: Theme, expanded: boolean, layout: (width: number) => string[], call?: Call, header?: () => string[]) {
 	let cached: { width: number; version?: number; lines: string[] } | undefined;
 	return {
 		invalidate() { cached = undefined; },
 		render(width: number) {
 			const version = call?.run?.version;
 			if (cached?.width === width && cached.version === version) return cached.lines;
-			const lines: string[] = [];
-			const top = header?.();
-			if (top && width > 0) lines.push(truncateToWidth(top, width, "…"));
-			const hidden = call && !call.run?.open && foldedCalls(call).length > 0;
+			const lines = width > 0 ? (header?.() ?? []).map((line) => truncateToWidth(line, width, "…")) : [];
+			const hidden = call?.run && !call.run.open;
 			if (!hidden && width > 0) for (const line of layout(width)) {
 				const fitted = truncateToWidth(line, width, "…", expanded);
 				lines.push(expanded ? theme.bg("selectedBg", fitted) : fitted);
@@ -33,97 +31,107 @@ function rows(theme: Theme, expanded: boolean, layout: (width: number) => string
 }
 
 /**
- * Neighbouring calls that may share one line. `open` shows their cards below it, `allExpanded` is the last seen state
+ * Neighbouring calls that share one line. `open` shows their cards below it, `allExpanded` is the last seen state
  * of the global expand key, and `version` changes with every state that affects the drawn lines.
  */
-type Run = { calls: Call[]; open: boolean; allExpanded: boolean; version: number };
-type Call = { name: string; done: boolean; expanded: boolean; run?: Run };
+type Run = { calls: Call[]; live: boolean; open: boolean; allExpanded: boolean; version: number };
+type Call = { name: string; target: string; failed: boolean; run?: Run };
 
-const foldable: Record<string, (count: number) => string> = {
-	bash: (n) => `ran ${n} shell ${n === 1 ? "command" : "commands"}`,
-	read: (n) => `read ${n} ${n === 1 ? "file" : "files"}`,
-	grep: (n) => `searched ${n} ${n === 1 ? "time" : "times"}`,
-	find: (n) => `found files ${n} ${n === 1 ? "time" : "times"}`,
-	ls: (n) => `listed ${n} ${n === 1 ? "directory" : "directories"}`,
-};
+const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+/** What a run says about its calls while it is live, and after it. */
+const activities: { names: string[]; live: string; done: string; count: (n: number) => string }[] = [
+	{ names: ["grep", "find"], live: "searching for", done: "searched for", count: (n) => plural(n, "pattern") },
+	{ names: ["read"], live: "reading", done: "read", count: (n) => plural(n, "file") },
+	{ names: ["ls"], live: "listing", done: "listed", count: (n) => plural(n, "directory", "directories") },
+	{ names: ["bash"], live: "running", done: "ran", count: (n) => plural(n, "shell command") },
+];
+const foldable = new Set(activities.flatMap(({ names }) => names));
 // Claude Code's calls have a prefix, because Pi only displays them.
 const baseName = (toolName: string) => toolName.replace(/^claude_/, "");
 
-/** The finished calls that share a line with `call`. Empty if it has its card to itself. */
-function foldedCalls(call: Call): Call[] {
-	const done = call.run?.calls.filter((other) => other.done) ?? [];
-	return call.done && done.length > 1 ? done : [];
-}
-
-/** The shared line, if `call` is the one that draws it. */
-function sharedLine(call: Call): string | undefined {
-	const done = foldedCalls(call);
-	if (done[0] !== call) return;
-	const text = Object.entries(foldable).flatMap(([name, label]) => {
-		const count = done.filter((other) => other.name === name).length;
-		return count ? [label(count)] : [];
+/** The lines of a run. A live run also names its latest call. */
+function runLines({ calls, live, open }: Run, theme: Theme): string[] {
+	const text = activities.flatMap((activity) => {
+		const count = calls.filter(({ name }) => activity.names.includes(name)).length;
+		return count ? [`${live ? activity.live : activity.done} ${activity.count(count)}`] : [];
 	}).join(", ");
-	return text[0].toUpperCase() + text.slice(1);
+	const failed = calls.filter((call) => call.failed).length;
+	const line = text[0].toUpperCase() + text.slice(1) + (live ? "…" : "") + (failed ? ` · ${failed} failed` : "");
+	if (open) return [`${theme.fg("accent", "▾")} ${line}`];
+	if (!live) return [theme.fg("muted", `  ${line}`)];
+	return [`${theme.fg("accent", "●")} ${line}`, theme.fg("muted", `  ⎿  ${calls.at(-1)!.target}`)];
 }
 
-/** Record the drawn state of `call`, and open or close its run where that state requires it. */
-function updateCall(call: Call, done: boolean, expanded: boolean, ui: ExtensionUIContext | undefined) {
+/** Record the drawn state of `call`, and open or close its run with the global expand key. */
+function updateCall(call: Call, target: string, failed: boolean, ui: ExtensionUIContext | undefined) {
 	const run = call.run;
-	if (run && ui) {
-		const allExpanded = ui.getToolsExpanded();
-		if (run.allExpanded !== allExpanded) {
-			run.allExpanded = run.open = allExpanded;
-			run.version++;
-		} else if (expanded && !call.expanded && !allExpanded) {
-			// A card opened on its own must not disappear when a later call finishes.
-			run.open = true;
-			run.version++;
-		}
-		if (call.done !== done) run.version++;
+	const allExpanded = ui?.getToolsExpanded() ?? false;
+	if (run && run.allExpanded !== allExpanded) {
+		run.allExpanded = run.open = allExpanded;
+		run.version++;
 	}
-	call.done = done;
-	call.expanded = expanded;
+	if (run && (call.target !== target || call.failed !== failed)) run.version++;
+	call.target = target;
+	call.failed = failed;
 }
 
-/** Find runs of calls. Text, visible thinking, another tool or another message ends a run. */
+/** Find runs of calls. Text, visible thinking, another tool, another message or the end of the agent's work ends a run. */
 function trackRuns(pi: ExtensionAPI) {
 	const calls = new Map<string, Call>();
 	let run: Run | undefined;
 	let ui: ExtensionUIContext | undefined;
 	const get = (id: string, name: string) => {
 		let call = calls.get(id);
-		if (!call) calls.set(id, call = { name, done: false, expanded: false });
+		if (!call) calls.set(id, call = { name, target: "", failed: false });
 		return call;
 	};
+	/** Only the latest run is live, and only until something follows it. */
+	const setLive = (target: Run | undefined, live: boolean) => {
+		if (!target || target.live === live) return;
+		target.live = live;
+		target.version++;
+	};
+	const end = () => {
+		setLive(run, false);
+		run = undefined;
+	};
 	// Streaming repeats a message with more content, so this must accept calls that it already knows.
-	const add = (message: AgentMessage) => {
+	const scan = (message: AgentMessage) => {
 		if (message.role === "toolResult") return;
 		if (message.role !== "assistant") { run = undefined; return; }
 		for (const block of message.content) {
 			if (block.type === "text" ? block.text.trim() : block.type === "thinking" && block.thinking.trim()) run = undefined;
 			if (block.type !== "toolCall") continue;
 			const name = baseName(block.name);
-			if (!Object.hasOwn(foldable, name)) { run = undefined; continue; }
+			if (!foldable.has(name)) { run = undefined; continue; }
 			const call = get(block.id, name);
 			if (!call.run) {
-				call.run = run ?? { calls: [], open: false, allExpanded: false, version: 0 };
+				call.run = run ?? { calls: [], live: false, open: false, allExpanded: false, version: 0 };
 				call.run.calls.push(call);
 				call.run.version++;
 			}
 			run = call.run;
 		}
 	};
+	const add = (message: AgentMessage) => {
+		const before = run;
+		scan(message);
+		if (before !== run) setLive(before, false);
+		setLive(run, true);
+	};
 	const rescan = (_event: unknown, ctx: ExtensionContext) => {
 		ui = ctx.ui;
 		for (const call of calls.values()) call.run = undefined;
 		run = undefined;
-		for (const entry of ctx.sessionManager.getBranch()) if (entry.type === "message") add(entry.message);
+		for (const entry of ctx.sessionManager.getBranch()) if (entry.type === "message") scan(entry.message);
+		run = undefined;
 	};
 	pi.on("session_start", rescan);
 	pi.on("session_tree", rescan);
 	pi.on("message_start", (event) => add(event.message));
 	pi.on("message_update", (event) => add(event.message));
 	pi.on("message_end", (event) => add(event.message));
+	pi.on("agent_end", end);
 	return { getCall: get, getUi: () => ui };
 }
 
@@ -178,12 +186,10 @@ export default function compactToolCalls(pi: ExtensionAPI) {
 				if (edit && !context.expanded && !context.isPartial && !context.isError) return rows(theme, false, () => []);
 				const dot = theme.fg(context.isError ? "error" : "accent", "●");
 				const call = getCall(context.toolCallId, name);
-				// Running and failed calls keep their cards.
-				updateCall(call, !context.isPartial && !context.isError, context.expanded, getUi());
-				const header = () => {
-					const line = sharedLine(call);
-					return line && `${theme.fg("accent", call.run?.open ? "▾" : "▸")} ${line}`;
-				};
+				const line = detail.replace(/\s+/gu, " ").trim();
+				updateCall(call, shell ? `$ ${line}` : search ? `"${line}"` : line, context.isError, getUi());
+				// The first call draws the line of its run.
+				const header = () => (call.run?.calls[0] === call ? runLines(call.run, theme) : []);
 				const card = rows(theme, context.expanded, (width) => {
 					const prefix = `${dot} ${theme.bold(title)}(`;
 					const color = shell ? (line: string) => theme.fg("text", line) : (line: string) => line;
@@ -196,7 +202,7 @@ export default function compactToolCalls(pi: ExtensionAPI) {
 								.map((part, partIndex) => (partIndex ? hanging : lead) + color(part));
 						});
 					}
-					const input = `${detail.replace(/\s+/gu, " ").trim()})`;
+					const input = `${line})`;
 					const firstWidth = width - prefixWidth;
 					if (firstWidth < 1 || visibleWidth(input) <= firstWidth) return [prefix + color(input)];
 					const wrapped = wrapTextWithAnsi(input, firstWidth);
@@ -204,8 +210,9 @@ export default function compactToolCalls(pi: ExtensionAPI) {
 					return [prefix + color(wrapped[0]), hanging + color(tail + ")")];
 				}, call, header);
 				const handleMouse: Component["handleMouse"] = (event) => {
-					// Other rows belong to the card, which Pi expands itself.
-					if (event.type !== "click" || event.button !== "left" || event.y !== 0 || !call.run || !sharedLine(call)) return;
+					if (event.type !== "click" || event.button !== "left" || call.run?.calls[0] !== call) return;
+					// Below an open line is the card, which Pi expands itself.
+					if (call.run.open && event.y !== 0) return;
 					call.run.open = !call.run.open;
 					call.run.version++;
 					return { handled: true };

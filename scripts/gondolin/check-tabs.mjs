@@ -45,7 +45,7 @@ async function claude(prompt, res) {
 		await resume.promise;
 		send(chunk("_FINISHED"));
 	} else if (prompt === "lookups") {
-		// Separate messages, as in a real turn. The failed call and the running one keep their cards.
+		// Separate messages, as in a real turn. All calls share a line from the first one on.
 		const call = (id, name, args, status = "completed") => tool(`l${id}`, name, args, status, `OUT_${id}`);
 		send(call(1, "Bash", { command: "one" }), call(2, "Bash", { command: "two" }));
 		send(call(3, "Bash", { command: "three" }, "failed"), call(4, "Read", { file_path: "/a" }));
@@ -151,7 +151,7 @@ try {
 		type("/attach claude");
 		await see(/\[Claude · a1\]/, /INSERT/);
 		type("tools");
-		await see(/BASH_RESULT/, /OLD_LINE/, /NEW_LINE/, /Read\(\/workspace\/b.txt\)\n.*2 lines/, /WebFetch/, /FETCH_FAILED/, /SECOND_STREAM/, /42\.0%/);
+		await see(/Ran 1 shell command\n/, /OLD_LINE/, /NEW_LINE/, /Read 1 file\n/, /WebFetch/, /FETCH_FAILED/, /SECOND_STREAM/, /42\.0%/);
 		console.log(frame);
 		type("queued");
 		await see(/queued/);
@@ -188,10 +188,11 @@ try {
 
 		tmux("resize-window", "-x", "70", "-y", "50");
 		type("lookups");
-		await see(/▸ Ran 2 shell commands, read 1 file\n\s*\n● Bash\(three\)\n.*OUT_3\n\s*\n● Bash\(running\)/);
+		await see(/● Reading 1 file, running 4 shell commands… · 1 failed\n\s+⎿\s+\$ running\n/);
+		assert.doesNotMatch(frame, /OUT_|Bash\(/);
 		folded.resolve();
-		const line = await see(/▸ Ran 3 shell commands, read 1 file[\s\S]*Bash\(three\)[\s\S]*BREAK[\s\S]*Bash\(alone\)\n.*OUT_6[\s\S]*LOOKED/);
-		assert.doesNotMatch(line, /OUT_[1245]/);
+		await see(/\n\s+Read 1 file, ran 4 shell commands · 1 failed\n[\s\S]*BREAK[\s\S]*\n\s+Ran 1 shell command\n[\s\S]*LOOKED/);
+		assert.doesNotMatch(frame, /OUT_|Bash\(|⎿\s+\$/);
 		// Alternate columns, because a second click on the same word would select it.
 		let column = 5;
 		const click = (text) => {
@@ -200,26 +201,27 @@ try {
 			assert.ok(row, `No ${text} to click:\n${frame}`);
 			tmux("send-keys", "-l", `\x1b[<0;${column};${row}M\x1b[<0;${column};${row}m`);
 		};
-		click("Ran 3");
+		click("ran 4");
 		// The cards appear, still collapsed.
-		await see(/▾ Ran 3 shell commands, read 1 file\n● Bash\(one\)[\s\S]*OUT_2[\s\S]*OUT_3[\s\S]*Read\(\/a\)\n.*1 line\n[\s\S]*OUT_5[\s\S]*LOOKED/);
+		await see(/▾ Read 1 file, ran 4 shell commands · 1 failed\n● Bash\(one\)[\s\S]*OUT_2[\s\S]*OUT_3[\s\S]*Read\(\/a\)\n.*1 line\n[\s\S]*OUT_5[\s\S]*LOOKED/);
 		click("Read(/a)");
-		await see(/▾ Ran 3[\s\S]*OUT_4/);
+		await see(/▾ Read 1[\s\S]*OUT_4/);
 		click("Read(/a)");
-		await see(/▾ Ran 3[\s\S]*Read\(\/a\)\n.*1 line\n/);
+		await see(/▾ Read 1[\s\S]*Read\(\/a\)\n.*1 line\n/);
 		click("Read(/a)");
-		await see(/▾ Ran 3[\s\S]*Bash\(one\)[\s\S]*OUT_4/);
-		click("Ran 3");
-		assert.doesNotMatch(await see(/▸ Ran 3/), /OUT_[1245]/);
+		await see(/▾ Read 1[\s\S]*Bash\(one\)[\s\S]*OUT_4/);
+		click("ran 4");
+		await see(/\n  Read 1 file, ran 4/);
+		assert.doesNotMatch(frame, /OUT_/);
 		// Closing the line keeps the state of its cards.
-		click("Ran 3");
-		await see(/▾ Ran 3[\s\S]*OUT_4/);
+		click("ran 4");
+		await see(/▾ Read 1[\s\S]*OUT_4/);
 		keys("C-o");
-		await see(/▾ Ran 3[\s\S]*OUT_4[\s\S]*OUT_5/);
+		await see(/▾ Read 1[\s\S]*OUT_4[\s\S]*OUT_5/);
 		keys("C-o");
-		await see(/▸ Ran 3 shell commands, read 1 file/);
+		await see(/\n  Read 1 file, ran 4 shell commands/);
 		tmux("resize-window", "-x", "70", "-y", "26");
-		console.log("PASS: finished lookups share a line that opens and closes apart from their cards");
+		console.log("PASS: lookups share a line from the first call on, which opens and closes apart from their cards");
 
 		type("!pwd");
 		await see(/GUEST_ONLY pwd/);
