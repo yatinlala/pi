@@ -1,0 +1,377 @@
+// Show Claude's ACP turns as native Pi messages. Claude runs every tool. Pi only displays the calls.
+import type { AgentToolResult, StreamFn } from "@earendil-works/pi-agent-core";
+import {
+	type AssistantMessage,
+	createAssistantMessageEventStream,
+	type ImageContent,
+	type Message,
+	type TextContent,
+	type ToolCall,
+} from "@earendil-works/pi-ai";
+import {
+	createBashToolDefinition,
+	createEditToolDefinition,
+	createFindToolDefinition,
+	createGrepToolDefinition,
+	createReadToolDefinition,
+	createWriteToolDefinition,
+	serializeConversation,
+	type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
+
+export type PromptBlock = TextContent | ImageContent;
+type Hunk = { oldStart: number; newStart: number; lines: string[] };
+/** Fields used from ACP `session/update`. Everything is wire input from the guest. */
+export type AcpUpdate = {
+	sessionUpdate: string;
+	toolCallId?: string;
+	title?: string;
+	status?: string;
+	rawInput?: Args;
+	rawOutput?: unknown;
+	content?: { type?: string; text?: string };
+	used?: number;
+	_meta?: {
+		claudeCode?: { toolName?: string; parentToolUseId?: string; toolResponse?: { structuredPatch?: Hunk[] } };
+	};
+};
+/** Run one turn of one Claude conversation. Resolves when Claude has stored it and its credential is revoked. */
+export type RunTurn = (
+	prompt: PromptBlock[],
+	model: string,
+	signal: AbortSignal,
+	onUpdate: (update: AcpUpdate) => void,
+) => Promise<void>;
+
+type Args = ToolCall["arguments"];
+type Result = AgentToolResult<{ diff: string } | undefined>;
+type Call = {
+	name: string;
+	args: Args;
+	diff?: string;
+	result: Promise<Result>;
+	resolve: (result: Result) => void;
+	reject: (error: Error) => void;
+	progress?: (partial: Result) => void;
+};
+type Turn = {
+	signal: AbortSignal;
+	queue: (AcpUpdate | { error?: unknown })[];
+	wake?: () => void;
+	calls: Map<string, Call>;
+};
+
+/** Claude tools that Pi can draw with its own cards. The names never match a tool that Pi could run. */
+const nativeTools: Record<string, string> = {
+	Bash: "claude_bash",
+	Edit: "claude_edit",
+	Glob: "claude_find",
+	Grep: "claude_grep",
+	Read: "claude_read",
+	Write: "claude_write",
+};
+
+/**
+ * Pi's stream function and display-only tools for one Pi session. `open` starts a Claude conversation.
+ * Claude keeps its own history. It gets Pi's transcript when it has not seen this branch.
+ */
+export function createClaudeBridge(open: () => RunTurn) {
+	let turn: Turn | undefined;
+	let previous = Promise.resolve();
+	let run = open();
+	/** Timestamp of the last user message that Claude received. */
+	let seen: number | undefined;
+
+	/** What the user added since `seen`, or nothing. This never sends a message twice. */
+	function unseen(messages: Message[], provider: string): PromptBlock[] {
+		const last = messages.findLastIndex((message) => message.role === "user" && message.timestamp === seen);
+		if (last < 0) seen = undefined;
+		const added = messages.slice(last + 1).filter((message) => message.role !== "system");
+		// Claude knows its own answers, but not another model's. A new conversation knows nothing.
+		const known = added.findLastIndex((message) =>
+			seen === undefined ? message.role !== "user" : message.role === "assistant" && message.provider !== provider,
+		);
+		const history = serializeConversation(added.slice(0, known + 1));
+		const blocks = added.slice(known + 1).flatMap((message): PromptBlock[] => {
+			if (message.role !== "user") return [];
+			return typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content;
+		});
+		if (blocks.length && history)
+			blocks.unshift({ type: "text", text: `<earlier_conversation>\n${history}\n</earlier_conversation>` });
+		return blocks;
+	}
+
+	function start(messages: Message[], model: { id: string; provider: string }, signal: AbortSignal): Turn | undefined {
+		const prompt = unseen(messages, model.provider);
+		if (!prompt.length) return;
+		const resumed = seen !== undefined;
+		if (!resumed) run = open();
+		seen = messages.findLast((message) => message.role === "user")!.timestamp;
+		const current: Turn = { signal, queue: [], calls: new Map() };
+		let delivered = false;
+		const push = (item: Turn["queue"][number]) => {
+			current.queue.push(item);
+			current.wake?.();
+		};
+		const end = (error?: unknown) => {
+			for (const call of current.calls.values()) call.reject(new Error("Claude stopped before a result."));
+			push({ error });
+		};
+		// Cancel the view at once. The guest process may take a moment to stop.
+		const cancel = () => end(signal.reason);
+		signal.addEventListener("abort", cancel, { once: true });
+		const send = run;
+		previous = previous
+			.then(() =>
+				send(prompt, model.id, signal, (update) => {
+					delivered = true;
+					if (track(current.calls, update)) push(update);
+				}),
+			)
+			.then(
+				() => end(),
+				(error) => {
+					if (!delivered) seen = undefined;
+					const lost = resumed && !delivered && !signal.aborted;
+					const note = "The next message restarts Claude from this transcript.";
+					end(lost ? new Error(`${error instanceof Error ? error.message : error}\n${note}`) : error);
+				},
+			)
+			.finally(() => signal.removeEventListener("abort", cancel));
+		return current;
+	}
+
+	const stream: StreamFn = (model, context, options) => {
+		const out = createAssistantMessageEventStream();
+		const partial: AssistantMessage = {
+			role: "assistant",
+			content: [],
+			api: model.api,
+			provider: model.provider,
+			model: model.id,
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "stop",
+			timestamp: Date.now(),
+		};
+		function closeText() {
+			const contentIndex = partial.content.length - 1;
+			const block = partial.content[contentIndex];
+			if (block?.type === "text") out.push({ type: "text_end", contentIndex, content: block.text, partial });
+			if (block?.type === "thinking") out.push({ type: "thinking_end", contentIndex, content: block.thinking, partial });
+		}
+		function append(type: "text" | "thinking", delta: string) {
+			if (partial.content.at(-1)?.type !== type) {
+				closeText();
+				partial.content.push(type === "text" ? { type, text: "" } : { type, thinking: "" });
+				out.push({ type: `${type}_start`, contentIndex: partial.content.length - 1, partial });
+			}
+			const block = partial.content.at(-1);
+			if (block?.type === "text") block.text += delta;
+			if (block?.type === "thinking") block.thinking += delta;
+			out.push({ type: `${type}_delta`, contentIndex: partial.content.length - 1, delta, partial });
+		}
+		const tools = () => partial.content.filter((block): block is ToolCall => block.type === "toolCall");
+
+		async function pump() {
+			const signal = options?.signal ?? new AbortController().signal;
+			signal.throwIfAborted();
+			// Between tool results the turn is still running. A cancelled one is not.
+			if (turn?.signal.aborted) turn = undefined;
+			turn ??= start(context.messages, model, signal);
+			// Pi retries failed requests. Claude already has this prompt and may have acted on it.
+			if (!turn) throw new Error("Claude did not finish. Send a message to continue.");
+			out.push({ type: "start", partial });
+			for (;;) {
+				if (!turn.queue.length) {
+					const current = turn;
+					await new Promise<void>((resolve) => {
+						current.wake = resolve;
+					});
+				}
+				const update = turn.queue[0]!;
+				const shown = tools();
+				if (!("sessionUpdate" in update)) {
+					if (shown.length) break;
+					turn = undefined;
+					if (update.error) throw update.error;
+					// Messages sent during the turn could not reach Claude until now.
+					turn = start(context.messages, model, signal);
+					if (turn) continue;
+					closeText();
+					out.push({ type: "done", reason: "stop", message: partial });
+					return;
+				}
+				const kind = update.sessionUpdate;
+				const text = update.content?.type === "text" ? update.content.text : undefined;
+				if ((kind === "agent_message_chunk" || kind === "agent_thought_chunk") && text) {
+					// Text after a tool call belongs to Claude's next message.
+					if (shown.length) break;
+					append(kind === "agent_message_chunk" ? "text" : "thinking", text);
+				}
+				turn.queue.shift();
+				if (kind === "usage_update") {
+					partial.usage.totalTokens = update.used ?? 0;
+				}
+				const id = update.toolCallId;
+				const call = id === undefined ? undefined : turn.calls.get(id);
+				if (!id || !call) continue;
+				let contentIndex = partial.content.findIndex((block) => block.type === "toolCall" && block.id === id);
+				if (kind === "tool_call") {
+					closeText();
+					contentIndex = partial.content.length;
+					partial.content.push({ type: "toolCall", id, name: call.name, arguments: call.args });
+					out.push({ type: "toolcall_start", contentIndex, partial });
+				}
+				const block = partial.content[contentIndex];
+				if (block?.type !== "toolCall") continue;
+				block.arguments = call.args;
+				out.push({ type: "toolcall_delta", contentIndex, delta: "", partial });
+				// The arguments are final once Claude starts or finishes the call.
+				if (update.status && update.status !== "pending") break;
+			}
+			for (const [contentIndex, toolCall] of partial.content.entries()) {
+				if (toolCall.type === "toolCall") out.push({ type: "toolcall_end", contentIndex, toolCall, partial });
+			}
+			partial.stopReason = "toolUse";
+			out.push({ type: "done", reason: "toolUse", message: partial });
+		}
+		void pump().catch((error) => {
+			const reason = options?.signal?.aborted ? "aborted" : "error";
+			partial.stopReason = reason;
+			partial.errorMessage = error instanceof Error ? error.message : String(error);
+			out.push({ type: "error", reason, error: partial });
+		});
+		return out;
+	};
+
+	const execute: ToolDefinition["execute"] = (id, _args, _signal, onUpdate) => {
+		const call = turn?.calls.get(id);
+		if (!call) throw new Error("This Claude tool call has ended.");
+		call.progress = onUpdate;
+		return call.result;
+	};
+	const parameters = Type.Object({}, { additionalProperties: true });
+	const cwd = "/workspace";
+	const tools: ToolDefinition[] = [
+		createBashToolDefinition(cwd),
+		createEditToolDefinition(cwd),
+		createFindToolDefinition(cwd),
+		createGrepToolDefinition(cwd),
+		createReadToolDefinition(cwd),
+		createWriteToolDefinition(cwd),
+	].map(
+		(tool) =>
+			({
+				...tool,
+				name: `claude_${tool.name}`,
+				parameters,
+				prepareArguments: undefined,
+				promptSnippet: undefined,
+				promptGuidelines: undefined,
+				execute,
+			}) as ToolDefinition,
+	);
+	tools.push({
+		name: "claude",
+		label: "Claude",
+		description: "Any other Claude Code tool",
+		parameters,
+		execute,
+		renderCall(args, theme) {
+			const { tool, title } = args as Args;
+			return new Text(`${theme.fg("toolTitle", theme.bold(String(tool)))} ${String(title)}`, 0, 0);
+		},
+	});
+	return {
+		stream,
+		tools,
+		/** Start over from Pi's transcript, because the guest that kept Claude's history is gone. */
+		reset() {
+			seen = undefined;
+		},
+	};
+}
+
+/** Update the call that `update` describes. Returns whether the main transcript shows the update. */
+function track(calls: Map<string, Call>, update: AcpUpdate): boolean {
+	const claude = update._meta?.claudeCode;
+	if (claude?.parentToolUseId) {
+		// A Claude subagent's own work is progress of its parent card.
+		if (update.title)
+			calls.get(claude.parentToolUseId)?.progress?.({
+				content: [{ type: "text", text: update.title }],
+				details: undefined,
+			});
+		return false;
+	}
+	const id = update.toolCallId;
+	if (!id) return true;
+	let call = calls.get(id);
+	const tool = claude?.toolName ?? "Tool";
+	if (!call && update.sessionUpdate === "tool_call") {
+		let resolve!: Call["resolve"];
+		let reject!: Call["reject"];
+		const result = new Promise<Result>((...settle) => {
+			[resolve, reject] = settle;
+		});
+		// A cancelled turn may never execute this call in Pi.
+		result.catch(() => {});
+		call = { name: nativeTools[tool] ?? "claude", args: {}, result, resolve, reject };
+		calls.set(id, call);
+	}
+	if (!call) return true;
+	// Arguments can still arrive after Pi drew the card. The card keeps this object.
+	Object.assign(call.args, update.rawInput);
+	if (call.name === "claude") Object.assign(call.args, { tool: call.args.tool ?? tool, title: update.title ?? call.args.title ?? "" });
+	const patch = claude?.toolResponse?.structuredPatch;
+	if (patch?.length) call.diff = formatDiff(patch);
+	if (update.status === "failed") {
+		const text = resultContent(update.rawOutput).flatMap((block) => (block.type === "text" ? block.text : []));
+		call.reject(new Error(text.join("\n") || "Tool failed"));
+	} else if (update.status === "completed") {
+		call.resolve({
+			content: resultContent(update.rawOutput),
+			details: call.diff ? { diff: call.diff } : undefined,
+		});
+	}
+	return true;
+}
+
+function resultContent(output: unknown): PromptBlock[] {
+	if (typeof output === "string") return [{ type: "text", text: output }];
+	if (!Array.isArray(output)) return [];
+	return output.flatMap((block): PromptBlock[] => {
+		if (block?.type === "text") return [{ type: "text", text: String(block.text) }];
+		if (block?.type !== "image" || typeof block.source?.data !== "string") return [];
+		return [{ type: "image", data: block.source.data, mimeType: String(block.source.media_type) }];
+	});
+}
+
+/** Claude's patch in the numbered format of Pi's edit tool. */
+function formatDiff(hunks: Hunk[]): string {
+	const width = String(Math.max(...hunks.map((hunk) => Math.max(hunk.oldStart, hunk.newStart) + hunk.lines.length)))
+		.length;
+	return hunks
+		.map(({ oldStart, newStart, lines }) => {
+			let before = oldStart;
+			let after = newStart;
+			return lines
+				.map((line) => {
+					const number = line[0] === "-" ? before : after;
+					if (line[0] !== "+") before++;
+					if (line[0] !== "-") after++;
+					return `${line[0]}${String(number).padStart(width)} ${line.slice(1)}`;
+				})
+				.join("\n");
+		})
+		.join(`\n${" ".repeat(width + 1)} ...\n`);
+}

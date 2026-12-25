@@ -1,0 +1,109 @@
+// Run with bun test scripts/gondolin/bridge.test.mjs
+import { test } from "bun:test";
+import assert from "node:assert/strict";
+import { createClaudeBridge } from "../../pi-config/extensions/gondolin/bridge.ts";
+
+const model = { id: "opus", provider: "claude-code", api: "claude-acp" };
+const text = (value) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } });
+let clock = 0;
+const user = (content) => ({ role: "user", content, timestamp: ++clock });
+
+/** Claude answers each prompt with the next script. `turns` lists conversation number and prompt. */
+function harness(...scripts) {
+	const turns = [];
+	let conversations = 0;
+	const bridge = createClaudeBridge(() => {
+		const conversation = ++conversations;
+		return async (prompt, _model, _signal, onUpdate) => {
+			turns.push([conversation - 1, prompt.map((block) => block.text).join("|")]);
+			await scripts.shift()(onUpdate);
+		};
+	});
+	const controller = new AbortController();
+	const ask = async (messages, signal = controller.signal) => {
+		const answer = await bridge.stream(model, { messages }, { signal }).result();
+		return { ...answer, timestamp: ++clock };
+	};
+	return { bridge, ask, turns };
+}
+const say = (value) => (onUpdate) => onUpdate(text(value));
+
+test("Claude gets each message once and other models' turns as history", async () => {
+	const { ask, turns } = harness(say("one"), say("two"), say("three"));
+	const messages = [user("a"), { role: "system", content: [] }];
+	messages.push(await ask(messages), user("b"));
+	messages.push(await ask(messages));
+	const gpt = { role: "assistant", provider: "openai", content: [{ type: "text", text: "from gpt" }] };
+	messages.push(user("c"), gpt, user("d"));
+	await ask(messages);
+	assert.deepEqual(turns.slice(0, 2), [
+		[1, "a"],
+		[1, "b"],
+	]);
+	assert.equal(turns[2][0], 1);
+	assert.match(turns[2][1], /^<earlier_conversation>\n\[Assistant\]: two\n\n\[User\]: c\n\n\[Assistant\]: from gpt\n<\/earlier_conversation>\|d$/);
+});
+
+test("another branch and a lost guest start a new conversation with the transcript", async () => {
+	const { bridge, ask, turns } = harness(say("one"), say("two"), say("three"), say("four"));
+	const first = [user("a")];
+	first.push(await ask(first));
+	await ask([...first, user("b")]);
+	const branch = [...first.slice(0, 0), user("other")];
+	branch.push(await ask(branch), user("next"));
+	bridge.reset();
+	await ask(branch);
+	assert.deepEqual(turns[2], [2, "other"]);
+	assert.equal(turns[3][0], 3);
+	assert.match(turns[3][1], /\[User\]: other\n\n\[Assistant\]: three[\s\S]*\|next$/);
+});
+
+test("a retry never sends a prompt again, and an undelivered prompt restarts Claude", async () => {
+	const fail = (delivered) => (onUpdate) => {
+		if (delivered) onUpdate(text("partial"));
+		throw new Error("overloaded");
+	};
+	const { ask, turns } = harness(fail(true), say("ok"), fail(false), say("restarted"));
+	const messages = [user("a")];
+	assert.equal((await ask(messages)).errorMessage, "overloaded");
+	assert.match((await ask(messages)).errorMessage, /did not finish/);
+	assert.equal(turns.length, 1);
+	messages.push(user("b"));
+	messages.push(await ask(messages), user("c"));
+	assert.match((await ask(messages)).errorMessage, /overloaded\n.*restarts Claude/);
+	await ask(messages);
+	assert.deepEqual(
+		turns.map(([conversation]) => conversation),
+		[1, 1, 1, 2],
+	);
+	assert.match(turns[3][1], /\[Assistant\]: ok[\s\S]*\|c$/);
+});
+
+test("late arguments reach the call, and a message during a turn follows it", async () => {
+	const _meta = { claudeCode: { toolName: "Read" } };
+	const { bridge, ask, turns } = harness(
+		(onUpdate) => {
+			onUpdate({ sessionUpdate: "tool_call", toolCallId: "r", status: "pending", rawInput: {}, _meta });
+			onUpdate({ sessionUpdate: "usage_update", used: 5 });
+			onUpdate({ sessionUpdate: "tool_call_update", toolCallId: "r", rawInput: { file_path: "/a" }, _meta });
+			onUpdate({ sessionUpdate: "tool_call_update", toolCallId: "r", status: "completed", rawOutput: "file", _meta });
+			onUpdate(text("read it. "));
+		},
+		say("steered"),
+	);
+	const messages = [user("a")];
+	const call = await ask(messages);
+	assert.equal(call.stopReason, "toolUse");
+	assert.deepEqual(call.content[0].arguments, { file_path: "/a" });
+	const tool = bridge.tools.find(({ name }) => name === call.content[0].name);
+	const result = await tool.execute("r", {});
+	assert.equal(result.content[0].text, "file");
+	messages.push(call, { role: "toolResult", content: result.content }, user("steer"));
+	const answer = await ask(messages);
+	assert.equal(answer.content[0].text, "read it. steered");
+	assert.deepEqual(turns, [
+		[1, "a"],
+		[1, "steer"],
+	]);
+	assert.ok(bridge.tools.every(({ name }) => name.startsWith("claude")));
+});

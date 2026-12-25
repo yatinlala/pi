@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { ReadonlyProvider, RealFSProvider, type VirtualProvider, VM } from "@earendil-works/gondolin";
+import { type HttpHooks, ReadonlyProvider, RealFSProvider, type VirtualProvider, VM } from "@earendil-works/gondolin";
 
 const STORAGE = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "pi-gondolin");
 
@@ -53,7 +53,7 @@ exec /usr/bin/qemu-system-x86_64 "$@" \\
   -global virtio-mmio.force-legacy=false -device virtio-gpu-device -device virtio-mouse-device -device virtio-keyboard-device
 `;
 
-export async function boot(project: string, disk: string, mounts: Record<string, VirtualProvider>) {
+export async function boot(project: string, disk: string, mounts: Record<string, VirtualProvider>, httpHooks?: HttpHooks) {
 	if (!fs.existsSync(disk)) createDisk(disk);
 	if (!fs.lstatSync(disk).isFile()) throw new Error(`Not a regular guest disk: ${disk}`);
 	const qemuPath = `${disk}.qemu-x86_64`;
@@ -61,6 +61,7 @@ export async function boot(project: string, disk: string, mounts: Record<string,
 	if (!fs.existsSync(qemuPath) || fs.readFileSync(qemuPath, "utf8") !== QEMU) fs.writeFileSync(qemuPath, QEMU, { mode: 0o700 });
 	const vm = await VM.create({
 		sessionLabel: `pi ${path.basename(project)}`,
+		httpHooks,
 		sandbox: { imagePath: "pi-dev:nix", vmm: "qemu", qemuPath, machineType: "microvm", autoRestart: false },
 		tmpfs: {}, // Keep build scratch space on the disposable disk, not in RAM.
 		memory: "4G",

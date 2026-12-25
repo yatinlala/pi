@@ -27,6 +27,103 @@ to load extension changes. Pi's normal session/resume behavior is unchanged.
   canonical project path selects a pool; overlapping sessions use separate disks.
   Stop Pi before removing unused disks.
 
+## Read-only subagents
+
+`subagent({ agent: "pi", task: "Review ...", background: true })` starts an
+independent review. Omit `background` to wait for the answer. Each call requires
+approval and has a ten-minute timeout. Background results return to the parent
+session automatically. Each new conversation gets a short ID such as `a1`.
+Use `subagent({ id: "a1", task: "Check the second finding again" })` to follow
+up. Supply either `agent` or `id`. A busy conversation cannot accept another turn.
+`/subagents` lists conversations. `/subagents name a1 review` assigns an alias
+usable as `id` or with `/attach`. `/subagents stop review` cancels that turn;
+`/subagents stop` cancels all turns. Start independent background reviews in
+separate calls to run them concurrently. The TUI previews recent text, thinking
+when available, and tool activity. Only the answer is returned to the parent.
+
+### Claude as the main model
+
+Opus, Sonnet and Haiku appear in the model selector as `claude-code`. Enter uses
+one for this session; Ctrl+S also makes it the default. Claude Code then runs in
+the guest with its own tools and Pi displays the calls. It gets `APPEND_SYSTEM.md`
+and the project's `AGENTS.md`. Pi's tools, such as `host_bash`, `web_search` and
+`subagent`, and Pi's skills are not available to it. It stays in the guest with
+`/vm off`.
+
+Claude keeps its own history. After a switch from another model it gets the turns
+that it missed. After `/tree`, `/compact`, a VM reset or a restart it starts from
+Pi's transcript, in which long tool results are shortened. Pi never resends a
+prompt that Claude received: after an error, send another message.
+
+### Tabs
+
+`/attach claude` opens a new Opus conversation in its own tab, and `/attach pi`
+a read-only Pi one. Every tab is a normal Pi session with Pi's editor, transcript,
+tool cards and footer. The strip at the top lists the tabs: `…` marks a running
+turn, `•` a result or a question that you have not seen. Tabs need the fullscreen
+TUI mode (`/settings`).
+
+| Input | Effect |
+| --- | --- |
+| H, L in Normal mode | Previous, next tab |
+| Alt+K, Alt+J | The same in any mode |
+| `/attach a1` | Return to a conversation by ID or alias, also a delegated one |
+| `/detach` | Return to main. The tab keeps running. |
+| `/close` | Stop and discard this tab's conversation |
+| `app.interrupt` key | Interrupt the turn, as in main |
+| `/quit` | Exit Pi with all tabs |
+
+Set `gondolin.tab.next` and `gondolin.tab.previous` in `keybindings.json` to change
+the keys. Conversations last until `/close`, VM stop or reset, `/reload` or exit.
+A tab cannot fork, compact, switch models or start another session.
+
+Claude has its own tools in the guest, including Bash, Edit and Write. They run
+without asking; workspace edits change host files. Each turn starts in the
+project's approved direnv environment, as Pi's bash tool does. Pi only displays the calls.
+`!` commands in a tab also run in the guest. Host access, plan mode, project
+settings, hooks and external MCP servers are disabled. A message sent during a
+Claude turn reaches Claude when that turn ends. A turn ends after one hour at most.
+Interactive conversations are user-only: the model cannot send to them.
+Delegated ones stay read-only in a tab, and later delegated turns see its messages.
+
+Pi uses the current model and thinking level with a fresh transcript and only
+`read`, `ls`, `find` and `grep` in the guest, even with `/vm off`. The model
+provider runs on the host; the guest receives no provider credentials.
+
+Use `agent: "claude"` to run Claude Code with Read, Glob and Grep in the VM.
+Only one Claude task can run at a time. Both backends send the task and selected
+file contents to their respective providers.
+
+`./build.sh` verifies Claude Code and the pinned Claude ACP adapter (0.120.0)
+in `pi-config/build/claude`, mounted read-only
+at `/opt/claude`. `./build.sh --update` resolves the latest musl release from npm,
+checks its archive integrity and runs a mock-only VM test before replacing the
+binary. Normal builds reuse the local version and checksums in `claude.json`;
+a clean build starts with the pinned release in `scripts/build-claude.mjs`.
+
+### Claude authentication
+
+Run `claude setup-token` in a host terminal. Save only the resulting token,
+not the surrounding instructions, in `~/.local/state/pi/claude-token` on the
+host. In Bash, paste it at the hidden prompt, never in a Pi message:
+
+```bash
+mkdir -p ~/.local/state/pi
+(umask 077; read -rsp 'Claude setup token: ' token && printf '%s\n' "$token" > ~/.local/state/pi/claude-token)
+chmod 600 ~/.local/state/pi/claude-token
+```
+
+Each prompt starts a new guest ACP process with a fresh placeholder.
+Claude Code reloads that conversation's transcript from its temporary guest home.
+The host offers no ACP filesystem or terminal services. Each delegated prompt has a ten-turn
+Claude Code limit. No guest login or runtime download is needed.
+
+Keep the token outside all guest mounts. During a call other guest processes
+could use its temporary placeholder to consume subscription usage. The host
+substitutes the token only for HTTPS Messages requests. Remove the host file
+to disable future calls. Run `bun scripts/check-gondolin-claude.mjs` from the
+repository root to test the CLI in a fresh VM with a dummy token and local reply.
+
 ## Nix packages
 
 Guests read the host's `/nix/store` through a read-only Gondolin mount. The

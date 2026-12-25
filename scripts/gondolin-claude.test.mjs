@@ -1,0 +1,159 @@
+// Run without a VM: node --test scripts/gondolin-claude.test.mjs
+import { PassThrough } from "node:stream";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createClaudeRunner } from "../pi-config/extensions/gondolin/claude.mjs";
+
+const prompt = [{ type: "text", text: "task" }];
+const endpoint = "https://api.anthropic.com/v1/messages";
+
+test("ACP streams only current updates and cancels an unresponsive prompt", async () => {
+	const stdout = new PassThrough();
+	const controller = new AbortController();
+	const events = [];
+	const methods = [];
+	const send = (message) => stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+	const vm = {
+		exec: () => ({
+			stdout,
+			result: new Promise(() => {}),
+			kill: () => stdout.end(),
+			write(line) {
+				const { method, id } = JSON.parse(line);
+				methods.push(method);
+				if (method === "initialize") send({ id, result: { protocolVersion: 1 } });
+				if (method === "session/new") send({ id, result: { sessionId: "current" } });
+				if (method === "session/prompt") {
+					for (const sessionId of ["other", "current"])
+						send({
+							method: "session/update",
+							params: {
+								sessionId,
+								update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: sessionId } },
+							},
+						});
+				}
+				return true;
+			},
+		}),
+	};
+	const run = createClaudeRunner().conversation();
+	await assert.rejects(
+		run(vm, token, prompt, controller.signal, (update) => {
+			events.push([update.sessionUpdate, update.content.text]);
+			controller.abort();
+		}),
+		{ name: "AbortError" },
+	);
+	assert.deepEqual(events, [["agent_message_chunk", "current"]]);
+	assert.equal(methods.at(-1), "session/cancel");
+	assert.ok(stdout.writableEnded);
+});
+const token = "dummy-host-token";
+
+function request(bearer, url = endpoint, method = "POST", headers = {}) {
+	return new Request(url, { method, headers: { authorization: bearer, ...headers } });
+}
+
+test("only an active delegation can authorize an HTTPS Messages POST", async () => {
+	const runner = createClaudeRunner();
+	const controller = new AbortController();
+	let stdout;
+	let bearer;
+	const vm = {
+		exec(args, options) {
+			assert.equal(options.stdin, true);
+			assert.ok(!args.some((arg) => arg.includes(token)));
+			bearer = `Bearer ${args.find((arg) => arg.startsWith("CLAUDE_CODE_OAUTH_TOKEN=")).split("=")[1]}`;
+			stdout = new PassThrough();
+			return { stdout, write: () => true, kill: () => stdout.end(), result: new Promise(() => {}) };
+		},
+	};
+	const pending = runner.conversation()(vm, token, prompt, controller.signal);
+	await assert.rejects(runner.conversation()(vm, token, prompt, controller.signal), /already running/);
+	for (const url of [endpoint, `${endpoint}?beta=true`]) {
+		const result = runner.onRequest(request(bearer, url));
+		assert.equal(result.headers.get("authorization"), `Bearer ${token}`);
+	}
+	for (const denied of [
+		request(bearer, "http://api.anthropic.com/v1/messages"),
+		request(bearer, "https://api.anthropic.com:8443/v1/messages"),
+		request(bearer, "https://example.org/v1/messages"),
+		request(bearer, `${endpoint}/other`),
+		request(bearer, `${endpoint}?other=true`),
+		request(bearer, endpoint, "GET"),
+		request(bearer, endpoint, "POST", { host: "example.org" }),
+	]) {
+		assert.equal(runner.onRequest(denied).status, 403);
+		assert.equal(denied.headers.get("authorization"), bearer);
+	}
+	controller.abort();
+	assert.equal(runner.onRequest(request(bearer)), undefined);
+	stdout.end();
+	await assert.rejects(pending, { name: "AbortError" });
+	const stale = bearer;
+	const next = runner.conversation()(vm, token, prompt, new AbortController().signal);
+	assert.notEqual(stale, bearer);
+	assert.equal(runner.onRequest(request(stale)), undefined);
+	stdout.end();
+	await assert.rejects(next, /ACP closed/);
+	assert.equal(runner.onRequest(request(bearer)), undefined);
+});
+
+test("interactive turns allow guest tools once and delegated turns allow nothing", async () => {
+	const requests = [
+		["execute", ["allow_always", "allow_once", "reject_once"]],
+		["edit", ["allow_always", "reject_once"]],
+		["switch_mode", ["allow_once", "reject_once"]],
+		["other", ["allow_once", "reject_once"]],
+		["execute", ["allow_once", "reject_once"], "other"],
+	];
+	const expected = {
+		interactive: ["allow_once", "cancelled", "reject_once", "reject_once", "reject_once"],
+		delegated: ["reject_once", "reject_once", "reject_once", "reject_once", "reject_once"],
+	};
+	for (const [mode, outcomes] of Object.entries(expected)) {
+		const stdout = new PassThrough();
+		const answers = [];
+		const exit = Promise.withResolvers();
+		const methods = [];
+		let promptId;
+		const send = (message) => stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+		const vm = {
+			exec: () => ({
+				stdout,
+				result: exit.promise,
+				kill: () => stdout.end(),
+				end: () => exit.resolve({ ok: true }),
+				write(line) {
+					const { method, id, params, result, error } = JSON.parse(line);
+					if (method) methods.push(method === "session/set_mode" ? params.modeId : method);
+					if (method === "initialize") {
+						assert.deepEqual(params.clientCapabilities, {});
+						send({ id, result: { protocolVersion: 1 } });
+					} else if (method === "session/new") {
+						assert.deepEqual(params.mcpServers, []);
+						send({ id, result: { sessionId: "s" } });
+					} else if (method === "session/set_mode") send({ id, result: {} });
+					else if (method === "session/prompt") {
+						promptId = id;
+						for (const [index, [kind, options, sessionId = "s"]] of requests.entries())
+							send({
+								id: `p${index}`,
+								method: "session/request_permission",
+								params: { sessionId, toolCall: { toolCallId: "t", kind }, options: options.map((o) => ({ kind: o, optionId: o })) },
+							});
+						send({ id: "fs", method: "fs/read_text_file", params: { sessionId: "s", path: "/etc/passwd" } });
+					} else if (id === "fs") {
+						assert.equal(error.code, -32601);
+						send({ id: promptId, result: { stopReason: "end_turn" } });
+					} else answers.push(result.outcome.optionId ?? result.outcome.outcome);
+					return true;
+				},
+			}),
+		};
+		await createClaudeRunner().conversation(mode)(vm, token, prompt, new AbortController().signal, () => {});
+		assert.deepEqual(answers, outcomes, mode);
+		assert.equal(methods.includes("default"), mode === "interactive");
+	}
+});

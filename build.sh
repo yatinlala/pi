@@ -21,7 +21,7 @@ build/pi-extensions with the extensions in pi-config/ embedded.
   --full          Run with --update --link --gondolin --no-disk-code.
   --link          Also link pi-config/ into $PI_CODING_AGENT_DIR
                   (default: ~/.config/pi).
-  --update        Merge upstream/stable, then build in Nix.
+  --update        Merge upstream/stable, refresh and VM-test Claude Code, then build in Nix.
                   Requires Nix and a clean bun-aot checkout
                   (changes to pi-config/settings.json may stay).
   --gondolin      Also rebuild the pi-dev:nix VM image on the Linux host.
@@ -47,7 +47,7 @@ if "$update"; then
   fi
   command -v nix >/dev/null || { printf '%s\n' '--update requires Nix.' >&2; exit 1; }
   git pull --no-rebase --no-edit upstream stable
-  exec nix develop --command ./build.sh "${build_args[@]}"
+  exec nix develop --command env PI_UPDATE_CLAUDE=1 ./build.sh "${build_args[@]}"
 fi
 if "$link"; then
   # One link per item: Pi's logins and sessions stay in its config directory, outside the repository.
@@ -70,6 +70,8 @@ mkdir -p build
 npm ci --ignore-scripts --no-audit --no-fund
 npm run hydrate:model-data
 npm run build:offline
+# Its VM test uses the packages built above.
+node scripts/build-claude.mjs
 cd packages/coding-agent
 extensions="$root/pi-config/extensions"
 extension_dist=dist/core/extensions

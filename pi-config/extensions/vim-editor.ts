@@ -31,6 +31,8 @@ type Find = { character: string; direction: 1 | -1; till: boolean };
 
 /** A pragmatic Vim layer over Pi's normal editor. */
 class VimEditor extends CustomEditor {
+  /** Switch tabs. The gondolin extension listens for this. */
+  moveTab?: (step: number) => void;
   private mode: Mode = "insert";
   private operator: Operator;
   private count = "";
@@ -359,6 +361,8 @@ class VimEditor extends CustomEditor {
     else if (matchesKey(data, "v")) data = "v";
     else if (matchesKey(data, "shift+g")) data = "G";
     else if (matchesKey(data, "g")) data = "g";
+    else if (matchesKey(data, "shift+h")) data = "H";
+    else if (matchesKey(data, "shift+l")) data = "L";
 
     // In Visual mode only movement/selection keys may reach the editor.
     if (this.selection) {
@@ -395,6 +399,10 @@ class VimEditor extends CustomEditor {
         else { this.pendingG = true; this.redraw(); }
         return;
       case "G": this.jumpDraft(true); return;
+      case "H": case "L":
+        this.count = "";
+        this.moveTab?.(data === "L" ? 1 : -1);
+        return;
       case "v": this.visual("visual"); return;
       case "V": this.visual("visual line"); return;
     }
@@ -509,6 +517,10 @@ class VimEditor extends CustomEditor {
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
-    ctx.ui.setEditorComponent((tui, theme, keybindings) => new VimEditor(tui, theme, keybindings));
+    ctx.ui.setEditorComponent((tui, theme, keybindings) => {
+      const editor = new VimEditor(tui, theme, keybindings);
+      editor.moveTab = (step) => pi.events.emit("tab:move", step);
+      return editor;
+    });
   });
 }

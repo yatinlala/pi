@@ -1,11 +1,16 @@
 // Route Pi tools and user shell commands through a disposable Linux guest.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { ReadonlyProvider, RealFSProvider, type VM } from "@earendil-works/gondolin";
 import { Type } from "typebox";
+import { createClaudeRunner } from "./claude.mjs";
+import { createClaudeBridge, type RunTurn } from "./bridge.ts";
+import { registerSubagents } from "./subagents.ts";
 import { importClipboardFiles } from "./clipboard.ts";
 import { boot, reserveDisk, versionMismatch } from "./machine.ts";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type AssistantMessageEventStream, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionContext, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
 import {
 	type BashOperations,
 	createBashTool,
@@ -23,7 +28,9 @@ import {
 	type GrepToolDetails,
 	type GrepToolInput,
 	type LsOperations,
+	type ModelRuntime,
 	type ReadOperations,
+	type ToolDefinition,
 	truncateHead,
 	truncateLine,
 	type WriteOperations,
@@ -369,7 +376,10 @@ function createGondolinBashOps(vm: VM, localCwd: string): BashOperations {
 
 export default function (pi: ExtensionAPI) {
 	const localCwd = process.cwd();
+	const claude = createClaudeRunner();
 	const configSource = resolveConfigSource();
+	const claudeSource = configSource && path.join(configSource, "build/claude");
+	const claudeInstalled = claudeSource && fs.existsSync(path.join(claudeSource, "claude-agent-acp"));
 	const piSource = fs.realpathSync(getPackageDir());
 	const localRead = createReadTool(localCwd);
 	const localWrite = createWriteTool(localCwd);
@@ -397,12 +407,15 @@ export default function (pi: ExtensionAPI) {
 		const mounts = {
 			[GUEST_WORKSPACE]: new RealFSProvider(localCwd),
 			[GUEST_PI]: new ReadonlyProvider(new RealFSProvider(piSource)),
+			...(claudeSource && fs.existsSync(claudeSource) ? {
+				"/opt/claude": new ReadonlyProvider(new RealFSProvider(claudeSource)),
+			} : {}),
 			// Never unlock this mount for approval: parallel guest commands could
 			// otherwise mutate host-executed extensions during the write window.
 			...(configSource ? { [GUEST_CONFIG]: new ReadonlyProvider(new RealFSProvider(configSource)) } : {}),
 		};
 		storage ??= reserveDisk(localCwd);
-		const created = await boot(localCwd, storage.disk, mounts);
+		const created = await boot(localCwd, storage.disk, mounts, { onRequest: claude.onRequest });
 		vm = created;
 		showVmStatus(ctx);
 		ctx?.ui.notify(`Gondolin VM ready. ${localCwd} is mounted at ${GUEST_WORKSPACE}.`, "info");
@@ -419,12 +432,12 @@ export default function (pi: ExtensionAPI) {
 		return vmStarting;
 	}
 
-	pi.on("input", async (event, ctx) => {
-		if (!sandboxEnabled) return;
+	pi.on("input", (event, ctx) => (sandboxEnabled ? importPastedFiles(event, ctx, () => ensureVm(ctx)) : undefined));
+
+	async function importPastedFiles(event: InputEvent, ctx: ExtensionContext, guest: () => Promise<VM>): Promise<InputEventResult> {
 		try {
 			const text = await importClipboardFiles(event.text, async (guestPath, bytes) => {
-				const activeVm = await ensureVm(ctx);
-				await activeVm.fs.writeFile(guestPath, bytes);
+				await (await guest()).fs.writeFile(guestPath, bytes);
 			});
 			// Return transform even when /tmp paths stay identical: the file was imported.
 			return { action: "transform", text, images: event.images };
@@ -433,7 +446,7 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.setEditorText(event.text);
 			return { action: "handled" };
 		}
-	});
+	}
 
 	pi.on("session_start", (_event, ctx) => {
 		// Boot while the user types: everything that needs the guest waits for it.
@@ -457,6 +470,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	async function stopVm() {
+		await closeConversations();
+		mainClaude.reset();
 		const active = vm ?? (await vmStarting);
 		vm = undefined;
 		if (!active) return;
@@ -497,6 +512,126 @@ export default function (pi: ExtensionAPI) {
 			return { content: [{ type: "text", text: "Guest restarted." }], details: undefined };
 		},
 	});
+
+	const guestRead = (guest: VM) => createReadTool(GUEST_WORKSPACE, { operations: createGondolinReadOps(guest, localCwd) });
+	const guestLs = (guest: VM) => createLsTool(GUEST_WORKSPACE, { operations: createGondolinLsOps(guest, localCwd) });
+	const guestFind = (guest: VM) => createFindTool(GUEST_WORKSPACE, { operations: createGondolinFindOps(guest, localCwd) });
+
+	// Child sessions stay in this guest even with the parent's /vm off switch.
+	const guestSession = (guest: VM) => (child: ExtensionAPI) => {
+		child.on("input", (event, ctx) => importPastedFiles(event, ctx, async () => guest));
+		child.on("user_bash", () => ({ operations: createGondolinBashOps(guest, localCwd) }));
+	};
+	// Reuse the parent's logins and extension providers. Pi exposes them only through this facade.
+	const childRuntime = (ctx: ExtensionContext) => ({
+		modelRuntime: (ctx.modelRegistry as unknown as { runtime: ModelRuntime }).runtime,
+	});
+	const closeConversations = registerSubagents(pi, {
+		async pi(ctx) {
+			if (ctx.model?.provider === "claude-code") throw new Error("Select a Pi model first, or use claude.");
+			const guest = await ensureVm(ctx);
+			const tools = [guestRead(guest), guestLs(guest), guestFind(guest), {
+				...localGrep,
+				execute: (_id: string, params: GrepToolInput, signal?: AbortSignal) => executeGondolinGrep(guest, localCwd, params, signal),
+			}] as unknown as ToolDefinition[];
+			return {
+				model: ctx.model!,
+				...childRuntime(ctx),
+				stream: (model, context, options) => ctx.modelRegistry.streamSimple(model, context, options),
+				tools,
+				guest: guestSession(guest),
+			};
+		},
+		async claude(ctx, mode) {
+			if (!claudeInstalled) {
+				throw new Error("Build Claude Code with node scripts/build-claude.mjs on the host and restart Pi.");
+			}
+			const guest = await ensureVm(ctx);
+			const { modelRuntime } = childRuntime(ctx);
+			return {
+				...createClaudeBridge(openClaude(mode)),
+				model: modelRuntime.getModel("claude-code", "opus")!,
+				modelRuntime,
+				guest: guestSession(guest),
+			};
+		},
+	});
+
+	/** Claude conversations in the guest. `append` adds to Claude Code's own system prompt. */
+	function openClaude(mode: "interactive" | "delegated", append?: () => string) {
+		return (): RunTurn => {
+			const prompt = claude.conversation(mode);
+			return async (blocks, model, signal, onUpdate) => {
+				// The bearer must not outlive an abandoned turn.
+				const limit = AbortSignal.any([signal, AbortSignal.timeout(3_600_000)]);
+				await prompt(await ensureVm(), readClaudeToken(), blocks, limit, onUpdate, { model, append: append?.() });
+			};
+		};
+	}
+
+	// Claude as an ordinary model of the main session.
+	let mainSession = "";
+	let instructions = "";
+	const mainClaude = createClaudeBridge(openClaude("interactive", () => instructions));
+	const claudeTools = mainClaude.tools.map((tool) => tool.name);
+	if (claudeInstalled) {
+		for (const tool of mainClaude.tools) pi.registerTool({ ...tool, defaultActive: false });
+		pi.registerProvider("claude-code", {
+			name: "Claude Code",
+			baseUrl: "https://claude.invalid",
+			apiKey: "unused",
+			api: "claude-acp",
+			models: ["opus", "sonnet", "haiku"].map((id) => ({
+				id,
+				name: `Claude ${id[0].toUpperCase()}${id.slice(1)}`,
+				reasoning: false,
+				input: ["text", "image"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: id === "haiku" ? 200_000 : 1_000_000,
+				maxTokens: 64_000,
+			})),
+			streamSimple(model, context, options) {
+				if (options?.sessionId === mainSession) return mainClaude.stream(model, context, options) as AssistantMessageEventStream;
+				// A summary, for example for /compact. It must not enter the conversation.
+				const system = getCurrentSystemPrompt(context.messages);
+				const once = createClaudeBridge(openClaude("delegated", () => system));
+				return once.stream(model, context, options) as AssistantMessageEventStream;
+			},
+		});
+	}
+	// Only Claude's own messages call these tools. Other models must not see them.
+	function selectTools(model: ExtensionContext["model"]) {
+		const others = pi.getActiveTools().filter((name) => !claudeTools.includes(name));
+		pi.setActiveTools(model?.provider === "claude-code" ? [...others, ...claudeTools] : others);
+	}
+	pi.on("session_start", (_event, ctx) => {
+		mainSession = ctx.sessionManager.getSessionId();
+		selectTools(ctx.model);
+	});
+	pi.on("model_select", (event) => selectTools(event.model));
+	pi.on("before_agent_start", ({ systemPromptOptions: { appendSystemPrompt, contextFiles } }) => {
+		instructions = [
+			appendSystemPrompt,
+			...contextFiles.map(({ path, content }) => `# ${path}\n\n${content}`),
+			`You run in the Gondolin guest at ${GUEST_WORKSPACE}. Pi's own tools, such as host_bash and subagent, are unavailable to you.`,
+		].join("\n\n");
+	});
+
+	function readClaudeToken() {
+		const file = path.join(os.homedir(), ".local/state/pi/claude-token");
+		if (!fs.existsSync(file)) throw new Error(`Run claude setup-token on the host and save just the token in ${file} (mode 600).`);
+		const stat = fs.lstatSync(file);
+		if (!stat.isFile() || (stat.mode & 0o077) || stat.uid !== process.getuid!()) {
+			throw new Error("Claude token must be a private regular file owned by the host user.");
+		}
+		const realFile = fs.realpathSync(file);
+		if ([localCwd, piSource, configSource, "/nix/store"].some(root => root && isInsideHostPath(root, realFile))) {
+			throw new Error("The Claude token file must be outside all guest mounts.");
+		}
+		const token = fs.readFileSync(file, "utf8").trim();
+		if (!/^sk-ant-oat\S+$/.test(token)) throw new Error("Expected a single Claude setup-token OAuth token.");
+		return token;
+	}
 
 	pi.registerTool({
 		name: "web_search",
@@ -608,9 +743,7 @@ except DDGSException as error:
 		async execute(id, params, signal, onUpdate, ctx) {
 			if (!sandboxEnabled) return localRead.execute(id, params, signal, onUpdate);
 			const activeVm = await ensureVm(ctx);
-			const tool = createReadTool(GUEST_WORKSPACE, {
-				operations: createGondolinReadOps(activeVm, localCwd),
-			});
+			const tool = guestRead(activeVm);
 			return tool.execute(id, params, signal, onUpdate);
 		},
 	});
@@ -656,9 +789,7 @@ except DDGSException as error:
 		async execute(id, params, signal, onUpdate, ctx) {
 			if (!sandboxEnabled) return localLs.execute(id, params, signal, onUpdate);
 			const activeVm = await ensureVm(ctx);
-			const tool = createLsTool(GUEST_WORKSPACE, {
-				operations: createGondolinLsOps(activeVm, localCwd),
-			});
+			const tool = guestLs(activeVm);
 			return tool.execute(id, params, signal, onUpdate);
 		},
 	});
@@ -668,9 +799,7 @@ except DDGSException as error:
 		async execute(id, params, signal, onUpdate, ctx) {
 			if (!sandboxEnabled) return localFind.execute(id, params, signal, onUpdate);
 			const activeVm = await ensureVm(ctx);
-			const tool = createFindTool(GUEST_WORKSPACE, {
-				operations: createGondolinFindOps(activeVm, localCwd),
-			});
+			const tool = guestFind(activeVm);
 			return tool.execute(id, params, signal, onUpdate);
 		},
 	});
