@@ -17,7 +17,6 @@ import {
 	createWriteToolDefinition,
 	serializeConversation,
 	type ExtensionAPI,
-	type ExtensionUIContext,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
@@ -92,7 +91,7 @@ export function createClaudeBridge(open: () => Conversation, agent = "Claude") {
 	let conversation = open();
 	/** Whether the conversation got a prompt. */
 	let used = false;
-	let ui: ExtensionUIContext | undefined;
+	let events: ExtensionAPI["events"] | undefined;
 	/** Exclude system messages: Pi may replace them between turns. Timestamps alone can collide. */
 	let seen: { index: number; timestamp: number } | undefined;
 
@@ -179,7 +178,8 @@ export function createClaudeBridge(open: () => Conversation, agent = "Claude") {
 	function showRetry(retry?: AcpUpdate["retry"]) {
 		if (!retry && !retrying) return;
 		retrying = retry !== undefined;
-		ui?.setWorkingMessage(
+		events?.emit(
+			"working:notice",
 			retry &&
 				`Claude API error ${retry.error_status ?? "(no response)"}. Retry ${retry.attempt} of ${retry.max_retries} in ${Math.ceil((retry.retry_delay_ms ?? 0) / 1000)} s`,
 		);
@@ -346,13 +346,11 @@ export function createClaudeBridge(open: () => Conversation, agent = "Claude") {
 			if (seen === undefined && used) await renew();
 			await conversation.warm(model).catch(() => {});
 		},
-		/** Show API retries in the working message of this session. */
+		/** Show API retries in the status line of this session, which working.ts draws. */
 		watch(pi: ExtensionAPI) {
 			pi.on("session_tree", renew);
 			pi.on("session_compact", renew);
-			pi.on("agent_start", (_event, ctx) => {
-				ui = ctx.ui;
-			});
+			events = pi.events;
 		},
 	};
 }

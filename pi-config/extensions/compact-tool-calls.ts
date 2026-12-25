@@ -75,7 +75,7 @@ function updateCall(call: Call, target: string, failed: boolean, ui: ExtensionUI
 	call.failed = failed;
 }
 
-/** Find runs of calls. Text, visible thinking, another tool, another message or the end of the agent's work ends a run. */
+/** Find runs of calls. Text, another tool, another message or the end of the agent's work ends a run. Thinking does not. */
 function trackRuns(pi: ExtensionAPI) {
 	const calls = new Map<string, Call>();
 	let run: Run | undefined;
@@ -100,7 +100,7 @@ function trackRuns(pi: ExtensionAPI) {
 		if (message.role === "toolResult") return;
 		if (message.role !== "assistant") { run = undefined; return; }
 		for (const block of message.content) {
-			if (block.type === "text" ? block.text.trim() : block.type === "thinking" && block.thinking.trim()) run = undefined;
+			if (block.type === "text" && block.text.trim()) run = undefined;
 			if (block.type !== "toolCall") continue;
 			const name = baseName(block.name);
 			if (!foldable.has(name)) { run = undefined; continue; }

@@ -131,7 +131,7 @@ const inMain = /\[Pi · main/;
 const noTabs = /^(?![\s\S]*Pi · main)/;
 try {
 	await mkdir(join(config, "extensions"), { recursive: true });
-	for (const name of ["vim-editor.ts", "compact-tool-calls.ts"])
+	for (const name of ["vim-editor.ts", "compact-tool-calls.ts", "transcript.ts", "working.ts"])
 		await symlink(resolve("pi-config/extensions", name), join(config, "extensions", name));
 	const mock = { baseUrl: `${url}/v1`, api: "openai-completions", apiKey: "dummy", models: [{ id: "local" }] };
 	await writeFile(join(config, "models.json"), JSON.stringify({ providers: { mock } }));
@@ -241,11 +241,11 @@ try {
 		console.log("PASS: guest-only shell and fixed history");
 
 		type("hang");
-		await see(/sleep 99/);
+		await see(/sleep 99/, /Running a command · \d+s/);
 		type("/tab claude");
 		await see(/\[Claude · a2\]/);
-		type("meanwhile");
-		await see(/ANSWER<meanwhile>/, /Claude · a1 …/);
+		type("7*6*5 meanwhile");
+		await see(/^ *7\*6\*5 meanwhile/m, /ANSWER<.*meanwhile>/, /Claude · a1 …/);
 		type("/close");
 		await see(inMain, /main draft/, /Claude · a1 …/);
 		keys("M-l");

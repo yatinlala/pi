@@ -94,19 +94,24 @@ try {
 		["read_file", { Path: "/workspace/probe.txt" }],
 		run("grep -rn PROBE /workspace"),
 		run("echo oops; exit 3"),
+		["run_command", { CommandLine: "sleep 1; echo LATE; exit 4", toolSummary: "Run", WaitMsBeforeAsync: 100 }],
+		["manage_task", { Action: "list" }],
 		["write_file", { Path: "/workspace/new.txt", Content: "x" }],
+		"WAITING",
+		// agy asks again when the command ends.
 		"FIRST_ANSWER",
 	];
 	const { answer, cards } = await ask(bridge, "Review probe.txt");
 	assert.equal(answer.errorMessage, undefined);
-	assert.equal(answer.content.at(-1).text, "FIRST_ANSWER");
-	assert.deepEqual(cards.map(({ name, failed }) => [name, failed]), [["claude_read", false], ["claude_bash", false], ["claude_bash", true], ["claude_write", true]]);
+	assert.match(answer.content.at(-1).text, /FIRST_ANSWER$/);
+	assert.deepEqual(cards.map(({ name, failed }) => [name, failed]), [["claude_read", false], ["claude_bash", false], ["claude_bash", true], ["claude_bash", true], ["claude_write", true]], "agy's own task list has no card");
 	assert.equal(cards[0].args.path, "/workspace/probe.txt");
 	assert.match(cards[0].text, /PROBE_MARKER/);
 	assert.equal(cards[1].args.command, "grep -rn PROBE /workspace");
 	assert.equal(cards[1].text, "/workspace/probe.txt:1:PROBE_MARKER\n");
 	assert.match(cards[2].text, /^oops\n+Command exited with code 3$/);
-	assert.match(cards[3].text, /read-only file system/);
+	assert.match(cards[3].text, /^LATE\n+Command exited with code 4$/, "a command that outlives agy's wait still shows its failure");
+	assert.match(cards[4].text, /read-only file system/);
 	assert.equal(existsSync(join(project, "new.txt")), false);
 	const other = await vm.exec(["/bin/touch", "/workspace/other.txt"]);
 	assert.equal(other.exitCode, 0, "the project must stay writable for other agents");

@@ -133,14 +133,14 @@ test("a warm conversation takes the first message, also after a reset", async ()
 	assert.deepEqual(closed, [1]);
 });
 
-test("API retries show in the working message until Claude continues", async () => {
+test("API retries show in the status line until Claude continues", async () => {
 	const retry = { attempt: 2, max_retries: 10, retry_delay_ms: 1500, error_status: 529 };
 	const { bridge, ask } = harness((onUpdate) => {
 		onUpdate({ sessionUpdate: "api_retry", retry });
 		onUpdate(text("ok"));
 	});
 	const shown = [];
-	bridge.watch({ on: (name, handler) => name === "agent_start" && handler({}, { ui: { setWorkingMessage: (value) => shown.push(value) } }) });
+	bridge.watch({ on() {}, events: { emit: (name, value) => name === "working:notice" && shown.push(value) } });
 	assert.equal((await ask([user("a")])).content[0].text, "ok");
 	assert.deepEqual(shown, ["Claude API error 529. Retry 2 of 10 in 2 s", undefined]);
 });

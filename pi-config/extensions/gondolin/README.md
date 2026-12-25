@@ -164,10 +164,12 @@ The process gets a random placeholder, which the host accepts only while a turn 
 Selecting a Claude model starts it early, before the first message. It survives an interrupt that
 Claude confirms within 1.5 seconds. Another model or system prompt, or a failure
 starts a new process with a new placeholder. It reloads the transcript from the conversation's temporary guest home.
+`transcript.ts` and `working.ts` make all models look the same: hidden thinking has no label, links to `/workspace` open the host file,
+and the status line shows the current activity and the elapsed time. API retries show there too.
+
 Each API reply reports the subscription's 5-hour and weekly usage. `usage.ts` shows it in the footer,
 from the first reply on.
-The host offers no ACP filesystem or terminal services. Each read-only delegated prompt has a ten-turn
-Claude Code limit. No guest login or runtime download is needed.
+The host offers no ACP filesystem or terminal services. No guest login or runtime download is needed.
 
 Keep the token outside all guest mounts. During a turn other guest processes
 could use its temporary placeholder to consume subscription usage. The host

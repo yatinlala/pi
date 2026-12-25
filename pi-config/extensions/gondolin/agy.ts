@@ -110,6 +110,8 @@ export function openAgy(ensureVm: () => Promise<VM>, { readOnly = false, instruc
 			// agy sends a failed model request as a warning in an answer, and then ends the turn normally.
 			let warning: AgyUpdate | undefined;
 			function show(update: AgyUpdate) {
+				// Its command's own card shows the output and the end.
+				if (update.name === "manage_task" && update.rawInput?.Action !== "send_input") return;
 				if (warning && (update.content || update.toolCallId)) {
 					onUpdate(describe(warning));
 					warning = undefined;
@@ -166,7 +168,7 @@ function describe({ name, content, ...update }: AgyUpdate): AcpUpdate {
 	const [edit] = content;
 	if (update.status === "completed" && edit?.newText !== undefined) call.diff = generateDiffString(edit.oldText ?? "", edit.newText).diff;
 	const text = content.map((part) => part.content?.text ?? "").join("\n").replaceAll("\r\n", "\n");
-	const [, code, output] = /^Command exited with code (\d+)\.\n\n(?:Command output:\n|No output from the command\.$)([^]*)$/.exec(text) ?? [];
+	const [, code, output] = /^(?:Duration: .*\n)?Command exited with code (\d+)\.\n\n(?:Command output:\n|No output from the command\.$)([^]*)$/.exec(text) ?? [];
 	call.rawOutput = output ?? text;
 	// As Pi's own bash tool reports it.
 	if (code && code !== "0") Object.assign(call, { status: "failed", rawOutput: `${output}\nCommand exited with code ${code}` });
