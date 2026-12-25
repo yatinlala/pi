@@ -110,8 +110,9 @@ export default function(pi: ExtensionAPI) {
         if (args.trim() === 'off') { off(); ctx.ui.setStatus('slop', undefined); return; }
         if (active) return;
         const config = (name: string) => readFileSync(`${homedir()}/.config/slop/${name}`, 'utf8').trim();
+        const url = `${config('endpoint')}/pi/${randomUUID()}`, token = config('pi.token');
         active = new AbortController();
         ctx.ui.setStatus('slop', 'Slop: connecting');
-        void share(ctx, active.signal, `${config('endpoint')}/pi/${randomUUID()}`, config('pi.token'));
+        void share(ctx, active.signal, url, token);
     }});
 }

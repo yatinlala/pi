@@ -3,6 +3,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export default function (pi: ExtensionAPI) {
+	if (!process.env.XDG_RUNTIME_DIR) return;
 	const path = `${process.env.XDG_RUNTIME_DIR}/pi-${process.pid}`;
 	pi.on("session_start", (_event, ctx) => {
 		const session = ctx.sessionManager.getSessionFile();
