@@ -29,16 +29,16 @@ const emit = async (name, provider) => {
 const claudeReply = (headers) => events.emit('claude:reply', new Headers(headers));
 
 await emit('session_start', 'openai-codex');
-assert.equal(status, 'Usage: 5h 12% <error>week 95%');
+assert.equal(status, 'Usage: 5h 12% <muted>week 95%');
 used = undefined;
 await emit('agent_settled', 'openai-codex');
-assert.equal(status, 'Usage: 5h 12% <error>week 95%', 'a failed request keeps the last usage');
+assert.equal(status, 'Usage: 5h 12% <muted>week 95%', 'a failed request keeps the last usage');
 await emit('model_select', 'claude-code');
 assert.equal(status, undefined);
 claudeReply({ 'anthropic-ratelimit-unified-5h-utilization': '0.75', 'anthropic-ratelimit-unified-7d-utilization': '0.4' });
-assert.equal(status, 'Usage: <warning>5h 75% week 40%');
+assert.equal(status, 'Usage: 5h 75% week 40%');
 claudeReply({});
-assert.equal(status, 'Usage: <warning>5h 75% week 40%');
+assert.equal(status, 'Usage: 5h 75% week 40%');
 await emit('model_select', 'mock');
 assert.equal(status, undefined);
 assert.equal(requests, 2, 'other models ask nothing');

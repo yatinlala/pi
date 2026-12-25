@@ -14,7 +14,7 @@ export default function (pi: ExtensionAPI) {
 		const { theme } = context.ui;
 		const parts = (limits.get(context.model?.provider ?? "") ?? []).map(({ used, seconds }) => {
 			const text = `${seconds === WEEK ? "week" : `${seconds / 3600}h`} ${Math.round(used)}%`;
-			return theme.fg(used > 90 ? "error" : used > 70 ? "warning" : "dim", text);
+			return theme.fg(used > 80 ? "muted" : "dim", text);
 		});
 		context.ui.setStatus("usage", parts.length ? [theme.fg("dim", "Usage:"), ...parts].join(" ") : undefined);
 	}
