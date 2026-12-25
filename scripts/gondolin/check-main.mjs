@@ -10,14 +10,15 @@ import { setTimeout } from "node:timers/promises";
 
 // It answers with what it received, so that the terminal shows the whole path.
 const agent = String.raw`#!/usr/bin/python3
-import json, sys
+import json, sys, time
+with open("/tmp/claude-starts", "a+") as f: f.write("x"); f.seek(0); starts = len(f.read())
 def send(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
 def update(**u): send(method="session/update", params={"sessionId": "s", "update": u})
 for line in sys.stdin:
     m = json.loads(line); p = m.get("params", {}); r = {}
     if m["method"] == "initialize": r = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"resume": {}}}}
     if m["method"] in ("session/new", "session/resume"):
-        r = {"sessionId": "s"}; how = m["method"][8:]
+        r = {"sessionId": "s"}; opened = time.time(); how = m["method"][8:]
         options = p["_meta"]["claudeCode"]["options"]; model = options["model"]; summary = "tools" in options
         rules = "PROJECT_RULE" in p["_meta"]["systemPrompt"]["append"]
     if m["method"] == "session/prompt":
@@ -29,7 +30,7 @@ for line in sys.stdin:
             update(sessionUpdate="tool_call_update", toolCallId="t%d" % len(text), rawInput={"command": "touch PI_RAN_THIS"}, _meta=meta)
             update(sessionUpdate="tool_call_update", toolCallId="t%d" % len(text), status="completed", rawOutput="SHOWN_ONLY", _meta=meta)
             seen = " ".join(w for w in ("first", "MOCK_REPLY", "SUMMARY_TEXT") if w in text)
-            update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": f"<{how} {model} rules={rules} seen={seen} last={text.split('|')[-1]}>"})
+            update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": f"<{how} {model} rules={rules} seen={seen} last={text.split('|')[-1]} starts={starts} warm={time.time() - opened > .1}>"})
         r = {"stopReason": "end_turn"}
     send(id=m["id"], result=r)
 `;
@@ -94,10 +95,12 @@ try {
 	tmux("new-session", "-d", "-x", "110", "-y", "36", "-c", project, binary, "--no-session");
 	try {
 		await see(/opus[\s\S]*VM: on/);
+		// Claude starts by itself. Then the first message needs no other process.
+		await setTimeout(1500);
 		type("first");
-		console.log((await see(/<new opus rules=True seen=first last=first>/)).replace(/\n\s*\n+/g, "\n"));
+		console.log((await see(/<new opus rules=True seen=first last=first starts=1 warm=True>/)).replace(/\n\s*\n+/g, "\n"));
 		type("second");
-		await see(/<new opus rules=True seen= last=second>/);
+		await see(/<new opus rules=True seen= last=second starts=1 warm=True>/);
 		console.log("PASS: Claude is the default model, keeps its conversation and gets the project rules");
 
 		await switchTo("mock/local");
@@ -116,7 +119,7 @@ try {
 		keys("C-s");
 		await see(/ sonnet\s/);
 		type("third");
-		await see(/<resume sonnet rules=True seen=MOCK_REPLY last=third>/);
+		await see(/<resume sonnet rules=True seen=MOCK_REPLY last=third starts=2 /);
 		const saved = JSON.parse(await readFile(join(config, "settings.json"), "utf8"));
 		assert.equal(`${saved.defaultProvider}/${saved.defaultModel}`, "claude-code/sonnet");
 		console.log("PASS: the model selector switches both ways, saves the default and passes on the other model's turns");
@@ -125,8 +128,9 @@ try {
 		await see(/[Cc]ompacted/);
 		type("/vm reset");
 		await see(/VM ready/);
+		await setTimeout(1500);
 		type("fourth");
-		await see(/<new sonnet rules=True seen=.*SUMMARY_TEXT last=fourth>/);
+		await see(/<new sonnet rules=True seen=.*SUMMARY_TEXT last=fourth starts=1 warm=True>/);
 		await assert.rejects(readFile(join(project, "PI_RAN_THIS")), { code: "ENOENT" });
 		console.log("PASS: /compact and a VM reset continue from Pi's transcript, and Pi ran none of Claude's tools");
 		type("/quit");

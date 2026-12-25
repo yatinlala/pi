@@ -25,10 +25,13 @@ export function createClaudeRunner() {
 	/** The process of the conversation that ran last. */
 	let live;
 
-	async function stopLive() {
-		const agent = live?.agent;
+	let stopping = Promise.resolve();
+
+	/** Resolves when no earlier process can still write its transcript. */
+	function stopLive() {
+		if (live) stopping = live.agent.stop();
 		live = undefined;
-		await agent?.stop();
+		return stopping;
 	}
 	return {
 		onRequest(request) {
@@ -50,7 +53,7 @@ export function createClaudeRunner() {
 		conversation(mode = "delegated") {
 			const interactive = mode === "interactive";
 			const home = `/tmp/claude-${randomBytes(16).toString("hex")}`;
-			const conversation = { prompt, close };
+			const conversation = { prompt, warm, close };
 			let sessionId;
 
 			function start(vm, model, append) {
@@ -76,6 +79,8 @@ export function createClaudeRunner() {
 				const agent = startAcp(vm, argv, { resume: sessionId, metadata, permission: interactive ? allowGuestTool : undefined });
 				return { conversation, model, append, agent, bearer: `Bearer ${placeholder}` };
 			}
+			const reusable = (model, append) =>
+				live?.conversation === conversation && live.agent.alive && live.model === model && live.append === append;
 			/** `append` adds to Claude Code's own system prompt. It and the model are fixed for a process. */
 			async function prompt(vm, token, blocks, signal, onUpdate, /** @type {{ model?: string, append?: string }} */ { model = "opus", append } = {}) {
 				if (!token || !blocks.length) throw new Error("Claude requires a token and a prompt");
@@ -83,9 +88,7 @@ export function createClaudeRunner() {
 				signal.throwIfAborted();
 				active = { token, signal };
 				try {
-					const reusable =
-						live?.conversation === conversation && live.agent.alive && live.model === model && live.append === append;
-					if (!reusable) {
+					if (!reusable(model, append)) {
 						await stopLive();
 						signal.throwIfAborted();
 						live = start(vm, model, append);
@@ -100,9 +103,17 @@ export function createClaudeRunner() {
 					active = undefined;
 				}
 			}
+			/** Start the process before the next prompt, unless a turn runs or another conversation has the process. */
+			async function warm(vm, { model, append }) {
+				if (active || (live && live.conversation !== conversation) || reusable(model, append)) return;
+				await stopLive();
+				if (active || live) return;
+				live = start(vm, model, append);
+				live.agent.warm();
+			}
 			/** End this conversation's process. */
 			async function close() {
-				if (live?.conversation === conversation) await stopLive();
+				await (live?.conversation === conversation ? stopLive() : stopping);
 			}
 			return conversation;
 		},

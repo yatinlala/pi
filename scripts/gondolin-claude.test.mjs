@@ -170,6 +170,60 @@ test("a conversation keeps its process, and its bearer works only during turns",
 	assert.equal(runner.onRequest(request(processes[5].bearer)), undefined);
 });
 
+test("a warm process serves the first turn and survives a confirmed cancellation", async () => {
+	const runner = createClaudeRunner();
+	const methods = [];
+	let starts = 0;
+	let answerPrompt = false;
+	let bearer;
+	const vm = {
+		exec(args) {
+			starts++;
+			bearer = `Bearer ${args.find((arg) => arg.startsWith("CLAUDE_CODE_OAUTH_TOKEN=")).split("=")[1]}`;
+			const stdout = new PassThrough();
+			let promptId;
+			const reply = (id, result) => stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
+			return {
+				stdout,
+				result: new Promise(() => {}),
+				kill: () => stdout.end(),
+				end: () => stdout.end(),
+				write(line) {
+					const { method, id } = JSON.parse(line);
+					methods.push(method);
+					if (method === "initialize") reply(id, { protocolVersion: 1 });
+					else if (method === "session/new") reply(id, { sessionId: "s" });
+					else if (method === "session/cancel") reply(promptId, { stopReason: "cancelled" });
+					else if (answerPrompt) reply(id, { stopReason: "end_turn" });
+					else promptId = id;
+					return true;
+				},
+			};
+		},
+	};
+	const main = runner.conversation();
+	await main.warm(vm, { model: "opus" });
+	await setImmediate();
+	assert.deepEqual(methods, ["initialize", "session/new"]);
+	assert.equal(runner.onRequest(request(bearer)).status, 403);
+	// Another conversation must not take the process away before its own turn.
+	await runner.conversation().warm(vm, { model: "opus" });
+	assert.equal(starts, 1);
+
+	const controller = new AbortController();
+	const updates = [];
+	const cancelled = main.prompt(vm, token, prompt, controller.signal, (update) => updates.push(update));
+	await setImmediate();
+	controller.abort();
+	await assert.rejects(cancelled, { name: "AbortError" });
+	assert.deepEqual(updates, [{ sessionUpdate: "cancelled" }]);
+	assert.equal(runner.onRequest(request(bearer)).status, 403);
+	answerPrompt = true;
+	await main.prompt(vm, token, prompt, new AbortController().signal, () => {});
+	assert.equal(starts, 1);
+	await main.close();
+});
+
 test("interactive turns allow guest tools once and delegated turns allow nothing", async () => {
 	const requests = [
 		["execute", ["allow_always", "allow_once", "reject_once"]],

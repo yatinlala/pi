@@ -45,6 +45,8 @@ export type AcpUpdate = {
 export type Conversation = {
 	/** Run one turn. Resolves when it ended and its credential is revoked. */
 	prompt(prompt: PromptBlock[], model: string, signal: AbortSignal, onUpdate: (update: AcpUpdate) => void): Promise<void>;
+	/** Start its process early, so that the next turn need not wait for it. */
+	warm(model: string): Promise<void>;
 	/** End its process, if it has one. */
 	close(): Promise<void>;
 };
@@ -84,10 +86,18 @@ const nativeTools: Record<string, string> = {
 export function createClaudeBridge(open: () => Conversation) {
 	let turn: Turn | undefined;
 	let previous = Promise.resolve();
-	let conversation: Conversation | undefined;
+	let conversation = open();
+	/** Whether the conversation got a prompt. */
+	let used = false;
 	let ui: ExtensionUIContext | undefined;
 	/** Timestamp of the last user message that Claude received. */
 	let seen: number | undefined;
+
+	function renew() {
+		void conversation.close();
+		conversation = open();
+		used = false;
+	}
 
 	/** What the user added since `seen`, or nothing. This never sends a message twice. */
 	function unseen(messages: Message[], provider: string): PromptBlock[] {
@@ -115,10 +125,8 @@ export function createClaudeBridge(open: () => Conversation) {
 		const prompt = unseen(messages, model.provider);
 		if (!prompt.length) return;
 		const resumed = seen !== undefined;
-		if (!resumed) {
-			void conversation?.close();
-			conversation = open();
-		}
+		if (!resumed && used) renew();
+		used = true;
 		seen = messages.findLast((message) => message.role === "user")!.timestamp;
 		const current: Turn = { signal, queue: [], calls: new Map() };
 		let delivered = false;
@@ -133,7 +141,7 @@ export function createClaudeBridge(open: () => Conversation) {
 		// Cancel the view at once. The guest process may take a moment to stop.
 		const cancel = () => end(signal.reason);
 		signal.addEventListener("abort", cancel, { once: true });
-		previous = conversation!
+		previous = conversation
 			.prompt(prompt, model.id, signal, (update) => {
 				delivered = true;
 				showRetry(update.retry);
@@ -318,11 +326,18 @@ export function createClaudeBridge(open: () => Conversation) {
 		tools,
 		/** Start over from Pi's transcript, because the guest that kept Claude's history is gone. */
 		async reset() {
+			const old = conversation;
 			seen = undefined;
-			await conversation?.close();
+			renew();
+			await old.close();
 		},
 		async close() {
-			await conversation?.close();
+			await conversation.close();
+		},
+		/** Start Claude before the user sends the next message. A failure shows when that message is sent. */
+		async warm(model: string) {
+			if (seen === undefined && used) renew();
+			await conversation.warm(model).catch(() => {});
 		},
 		/** Show API retries in the working message of this session. */
 		watch(pi: ExtensionAPI) {

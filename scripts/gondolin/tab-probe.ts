@@ -31,7 +31,7 @@ export default function probe(pi: ExtensionAPI) {
 				],
 			});
 			return {
-				...createClaudeBridge(() => ({ close: async () => {}, prompt: async (prompt, _model, signal, onUpdate) => {
+				...createClaudeBridge(() => ({ warm: async () => {}, close: async () => {}, prompt: async (prompt, _model, signal, onUpdate) => {
 					const response = await fetch(`${url}/acp`, { method: "POST", body: JSON.stringify(prompt), signal });
 					let rest = "";
 					const decoder = new TextDecoder();

@@ -6,7 +6,8 @@ const MAX_TURN_BYTES = 64 * 1024 * 1024;
 
 /**
  * Start an agent for one session. `resume` is the ID of an earlier session, if any.
- * `permission` decides on one tool request. Any failed or cancelled turn ends the process.
+ * `permission` decides on one tool request. A failed turn ends the process. A cancelled one keeps it if the agent
+ * confirms the cancellation in time.
  */
 export function startAcp(vm, argv, { resume, metadata, permission }) {
 	const process = vm.exec(argv, { cwd: "/workspace", stdin: true, stdout: "pipe", stderr: "ignore" });
@@ -18,6 +19,7 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 	let sessionId = resume;
 	let capabilities;
 	let ready = false;
+	let opening;
 	/** The running prompt: its `signal` and `onUpdate`. */
 	let turn;
 	let failure;
@@ -83,7 +85,8 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 		return { result: { outcome: option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" } } };
 	}
 
-	async function open() {
+	const open = () => (opening ??= openSession());
+	async function openSession() {
 		const init = await request("initialize", { protocolVersion: 1, clientCapabilities: {} });
 		if (init?.protocolVersion !== 1) throw new Error("Expected ACP v1");
 		capabilities = init.agentCapabilities;
@@ -111,11 +114,16 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 		get sessionId() {
 			return ready ? sessionId : resume;
 		},
+		/** Open the session before the first prompt needs it. */
+		warm() {
+			open().catch(fail);
+		},
 		/** Run one turn. `onUpdate` receives its raw updates and API retries. */
 		async prompt(prompt, signal, onUpdate) {
 			signal.throwIfAborted();
 			const cancelled = Promise.withResolvers();
 			let timer;
+			let confirmed = false;
 			function cancel() {
 				if (!turn) return cancelled.reject(signal.reason);
 				timer = setTimeout(() => cancelled.reject(signal.reason), GRACE_MS);
@@ -123,7 +131,7 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 			}
 			async function run() {
 				bytes = 0;
-				if (!ready) await open();
+				await open();
 				signal.throwIfAborted();
 				turn = { signal, onUpdate };
 				return request("session/prompt", { sessionId, prompt });
@@ -131,10 +139,14 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 			signal.addEventListener("abort", cancel, { once: true });
 			try {
 				const result = await Promise.race([run(), cancelled.promise]);
+				if (signal.aborted && result?.stopReason === "cancelled") {
+					confirmed = true;
+					onUpdate({ sessionUpdate: "cancelled" });
+				}
 				signal.throwIfAborted();
 				if (result?.stopReason !== "end_turn") throw new Error(`ACP turn stopped: ${result?.stopReason}`);
 			} catch (error) {
-				fail(error);
+				if (!confirmed) fail(error);
 				throw signal.aborted ? signal.reason : error;
 			} finally {
 				turn = undefined;

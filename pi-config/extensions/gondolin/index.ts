@@ -316,6 +316,7 @@ export default function (pi: ExtensionAPI) {
 		await stopVm();
 		if (clean && storage) fs.rmSync(storage.disk, { force: true });
 		await ensureVm(ctx);
+		warmClaude(ctx.model, ctx);
 	}
 
 	pi.registerTool({
@@ -368,6 +369,7 @@ export default function (pi: ExtensionAPI) {
 			const guest = await ensureVm(ctx);
 			const { modelRuntime } = childRuntime(ctx);
 			const bridge = createClaudeBridge(openClaude(mode));
+			if (mode === "interactive") void bridge.warm("opus");
 			return {
 				...bridge,
 				model: modelRuntime.getModel("claude-code", "opus")!,
@@ -383,9 +385,12 @@ export default function (pi: ExtensionAPI) {
 	/** Claude conversations in the guest. `append` adds to Claude Code's own system prompt. */
 	function openClaude(mode: "interactive" | "delegated", append?: () => string) {
 		return (): Conversation => {
-			const { prompt, close } = claude.conversation(mode);
+			const { prompt, warm, close } = claude.conversation(mode);
 			return {
 				close,
+				async warm(model) {
+					await warm(await ensureVm(), { model, append: append?.() });
+				},
 				async prompt(blocks, model, signal, onUpdate) {
 					// The bearer must not outlive an abandoned turn.
 					const limit = AbortSignal.any([signal, AbortSignal.timeout(3_600_000)]);
@@ -436,15 +441,35 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		mainSession = ctx.sessionManager.getSessionId();
 		selectTools(ctx.model);
+		warmClaude(ctx.model, ctx);
 	});
-	pi.on("model_select", (event) => selectTools(event.model));
+	pi.on("model_select", (event, ctx) => {
+		selectTools(event.model);
+		warmClaude(event.model, ctx);
+	});
 	pi.on("before_agent_start", ({ systemPromptOptions: { appendSystemPrompt, contextFiles } }) => {
-		instructions = [
-			appendSystemPrompt,
-			...contextFiles.map(({ path, content }) => `# ${path}\n\n${content}`),
+		instructions = claudeInstructions(appendSystemPrompt, contextFiles);
+	});
+	function claudeInstructions(append: string, files: { path: string; content: string }[]) {
+		return [
+			append,
+			...files.map(({ path, content }) => `# ${path}\n\n${content}`),
 			`You run in the Gondolin guest at ${GUEST_WORKSPACE}. Pi's own tools, such as host_bash and subagent, are unavailable to you.`,
 		].join("\n\n");
-	});
+	}
+	/** Start Claude while the user types. Pi has the prompt options only once a turn starts, so read them from its prompt. */
+	function warmClaude(model: ExtensionContext["model"], ctx: ExtensionContext) {
+		if (!claudeInstalled || model?.provider !== "claude-code") return;
+		if (!instructions) {
+			const prompt = ctx.getSystemPrompt();
+			const files = prompt.matchAll(/<project_instructions path="([^"]*)">\n([\s\S]*?)\n<\/project_instructions>/g);
+			instructions = claudeInstructions(
+				/<addendum>\n([\s\S]*?)\n<\/addendum>/.exec(prompt)?.[1] ?? "",
+				Array.from(files, ([, path, content]) => ({ path, content })),
+			);
+		}
+		void mainClaude.warm(model.id);
+	}
 
 	function readClaudeToken() {
 		const file = path.join(os.homedir(), ".local/state/pi/claude-token");

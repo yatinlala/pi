@@ -12,6 +12,7 @@ const user = (content) => ({ role: "user", content, timestamp: ++clock });
 function harness(...scripts) {
 	const turns = [];
 	const closed = [];
+	const warmed = [];
 	let conversations = 0;
 	const bridge = createClaudeBridge(() => {
 		const conversation = ++conversations;
@@ -19,6 +20,9 @@ function harness(...scripts) {
 			async prompt(prompt, _model, _signal, onUpdate) {
 				turns.push([conversation, prompt.map((block) => block.text).join("|")]);
 				await scripts.shift()(onUpdate);
+			},
+			async warm() {
+				warmed.push(conversation);
 			},
 			async close() {
 				closed.push(conversation);
@@ -30,7 +34,7 @@ function harness(...scripts) {
 		const answer = await bridge.stream(model, { messages }, { signal }).result();
 		return { ...answer, timestamp: ++clock };
 	};
-	return { bridge, ask, turns, closed };
+	return { bridge, ask, turns, closed, warmed };
 }
 const say = (value) => (onUpdate) => onUpdate(text(value));
 
@@ -105,6 +109,20 @@ test("a message after an interrupt waits until Claude's receipt of the last one 
 	assert.equal(turns.length, 3);
 	assert.match(turns[2][1], /\[Assistant\]: one[\s\S]*\[User\]: b[\s\S]*\|c$/);
 	assert.deepEqual(closed, [1]);
+});
+
+test("a warm conversation takes the first message, also after a reset", async () => {
+	const { bridge, ask, turns, closed, warmed } = harness(say("one"), say("two"));
+	await bridge.warm("opus");
+	const messages = [user("a")];
+	messages.push(await ask(messages));
+	await bridge.reset();
+	await bridge.warm("opus");
+	messages.push(user("b"));
+	await ask(messages);
+	assert.deepEqual(warmed, [1, 2]);
+	assert.deepEqual(turns.map(([conversation]) => conversation), [1, 2]);
+	assert.ok(!closed.includes(2));
 });
 
 test("API retries show in the working message until Claude continues", async () => {

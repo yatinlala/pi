@@ -117,8 +117,9 @@ chmod 600 ~/.local/state/pi/claude-token
 
 The conversation that ran last keeps its guest ACP process, so a follow-up starts at once.
 The process gets a random placeholder, which the host accepts only while a turn runs.
-Another conversation, model or system prompt, an interrupt or a failure starts a new process
-with a new placeholder. It reloads the transcript from the conversation's temporary guest home.
+Selecting a Claude model starts it early, before the first message. It survives an interrupt that
+Claude confirms within 1.5 seconds. Another conversation, model or system prompt, or a failure
+starts a new process with a new placeholder. It reloads the transcript from the conversation's temporary guest home.
 Only one process is kept, because the guest has little memory and no swap.
 The host offers no ACP filesystem or terminal services. Each delegated prompt has a ten-turn
 Claude Code limit. No guest login or runtime download is needed.
