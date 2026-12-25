@@ -1,5 +1,5 @@
 import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { CURSOR_MARKER, decodePrintableKey, renderFakeCursor, matchesKey, truncateToWidth, visibleWidth, type TuiAltScreen } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, decodePrintableKey, renderFakeCursor, matchesKey, truncateToWidth, visibleWidth, type KeybindingsManager, type KeyId, type TuiAltScreen } from "@earendil-works/pi-tui";
 
 type Mode = "normal" | "insert";
 type Operator = "delete" | "change" | undefined;
@@ -7,11 +7,32 @@ type Visual = "visual" | "visual line" | "visual block";
 type Position = { line: number; col: number };
 type Range = { start: number; end: number };
 
-// Pi does not expose selection, cursor writes, or its wrapped-row geometry.
+// Pi does not expose selection, cursor writes, its wrapped-row geometry, or its
+// editing operations. Synthesized keys would depend on the user's keybindings.
 // Keep access to the installed editor's runtime API in one place.
 type VisualLayout = { rows: { logicalLine: number; startCol: number; length: number }[] };
 type EditorInternals = {
-  state: { lines: string[]; cursorLine: number };
+  keybindings: KeybindingsManager;
+  state: { lines: string[]; cursorLine: number; cursorCol: number };
+  jumpMode: "forward" | "backward" | null;
+  historyIndex: number;
+  isEditorEmpty(): boolean;
+  isOnFirstVisualLine(): boolean;
+  isOnLastVisualLine(): boolean;
+  navigateHistory(direction: 1 | -1): void;
+  moveToLineStart(): void;
+  moveToLineEnd(): void;
+  moveWordForwards(): void;
+  moveWordBackwards(): void;
+  deleteWordForward(): void;
+  deleteWordBackwards(): void;
+  deleteToEndOfLine(): void;
+  deleteToStartOfLine(): void;
+  handleBackspace(): void;
+  handleForwardDelete(): void;
+  insertCharacter(character: string): void;
+  addNewLine(): void;
+  undo(): void;
   setCursorCol(col: number): void;
   segment(text: string, mode: "grapheme"): Iterable<{ index: number; segment: string }>;
   moveCursor(rows: number, cols: number): void;
@@ -31,18 +52,22 @@ type EditorInternals = {
 
 type Find = { character: string; direction: 1 | -1; till: boolean };
 
-/** The keys of Pi's own editor that delete over each motion. */
-const deletions: Record<string, string> = {
-  // Use Kitty's unambiguous Alt-D sequence rather than ESC+d.  Pi enables
-  // the Kitty keyboard protocol in terminals that support it, where the
-  // legacy ESC+d sequence is deliberately not recognized as Alt-D.
-  w: "\x1b[100;3u", e: "\x1b[100;3u", // Alt-D, delete word forward
-  b: "\x17", // Ctrl-W, delete word backward
-  $: "\x0b", // Ctrl-K
-  "0": "\x15", // Ctrl-U
-  h: "\x7f",
-  l: "\x1b[3~",
+/** Pi's editor operations that delete over each motion. */
+const deletions: Record<string, ((editor: EditorInternals) => void) | undefined> = {
+  w: (editor) => editor.deleteWordForward(),
+  e: (editor) => editor.deleteWordForward(),
+  b: (editor) => editor.deleteWordBackwards(),
+  $: (editor) => editor.deleteToEndOfLine(),
+  "0": (editor) => editor.deleteToStartOfLine(),
+  h: (editor) => editor.handleBackspace(),
+  l: (editor) => editor.handleForwardDelete(),
 };
+
+/** Normal and Visual mode keys. Pi keeps unknown names in keybindings.json for extensions. */
+const tabKeys: { action: string; fallback: KeyId; step: number }[] = [
+  { action: "vim.tab.next", fallback: "shift+l", step: 1 },
+  { action: "vim.tab.previous", fallback: "shift+h", step: -1 },
+];
 
 /** A pragmatic Vim layer over Pi's normal editor. */
 class VimEditor extends CustomEditor {
@@ -243,8 +268,28 @@ class VimEditor extends CustomEditor {
     if (stack.length > depth + 1) stack.length = depth + 1;
   }
 
-  private send(data: string): void {
-    super.handleInput(data);
+  /** Move by one wrapped row. Like Pi's Up and Down keys, browse the prompt history at the edges. */
+  private moveRow(direction: 1 | -1): void {
+    const editor = this.editor;
+    const up = direction === -1;
+    const browsing = editor.historyIndex > -1;
+    if (!(up ? editor.isOnFirstVisualLine() : editor.isOnLastVisualLine())) editor.moveCursor(direction, 0);
+    else if (browsing || (up && (editor.isEditorEmpty() || editor.state.cursorCol === 0))) editor.navigateHistory(direction);
+    else if (up) editor.moveToLineStart();
+    else editor.moveToLineEnd();
+  }
+
+  /** Switch tabs if `data` is a tab key. The configuration is read here because /reload updates it after creating the editor. */
+  private switchTab(data: string): boolean {
+    const configured = this.editor.keybindings.getUserBindings();
+    const tab = tabKeys.find(({ action, fallback }) =>
+      [configured[action] ?? fallback].flat().some((key) => matchesKey(data, key)));
+    if (!tab) return false;
+    this.pendingG = false;
+    this.count = "";
+    this.redraw();
+    this.moveTab?.(tab.step);
+    return true;
   }
 
   /** Move to a Vim f/F/t/T target. Searches only the current logical line. */
@@ -277,10 +322,10 @@ class VimEditor extends CustomEditor {
     const available = [...this.editor.segment(this.getLines()[line]!.slice(col), "grapheme")].length;
     if (available) {
       this.repeat(() => {
-        this.send("\x1b[3~"); // Delete
-        this.send(character);
+        this.editor.handleForwardDelete();
+        this.editor.insertCharacter(character);
       }, Math.min(available, this.repeats));
-      this.send("\x1b[D"); // Leave the cursor on the final replacement.
+      this.editor.moveCursor(0, -1); // Leave the cursor on the final replacement.
     }
     this.normal();
   }
@@ -307,9 +352,9 @@ class VimEditor extends CustomEditor {
       return;
     }
     // Any other key cancels the operator, as Vim does.
-    const sequence = deletions[key];
-    if (sequence) this.repeat(() => this.send(sequence), count);
-    if (sequence && change) this.insert(); else this.redraw();
+    const deletion = deletions[key];
+    if (deletion) this.repeat(() => deletion(this.editor), count);
+    if (deletion && change) this.insert(); else this.redraw();
   }
 
   setText(text: string): void {
@@ -326,7 +371,8 @@ class VimEditor extends CustomEditor {
 
     if (this.mode === "insert") {
       if (matchesKey(data, "ctrl+backspace")) {
-        this.send("\x17"); // Same word deletion/undo behavior as Ctrl-W.
+        this.editor.jumpMode = null;
+        this.editor.deleteWordBackwards();
         return;
       }
       super.handleInput(data);
@@ -334,6 +380,7 @@ class VimEditor extends CustomEditor {
     }
 
     data = decodePrintableKey(data) ?? data;
+    if (!this.operator && !this.pendingFind && !this.pendingReplace && this.switchTab(data)) return;
     if (!this.selection && this.scrollTranscript(data)) return;
 
     if (this.pendingFind) {
@@ -368,6 +415,7 @@ class VimEditor extends CustomEditor {
       if (!this.selection) super.handleInput(data);
       return;
     }
+    this.editor.jumpMode = null; // A Vim command cancels Pi's pending character jump.
 
     if (/^[1-9]$/.test(data) || (data === "0" && this.count)) {
       this.count += data;
@@ -384,10 +432,6 @@ class VimEditor extends CustomEditor {
         else { this.pendingG = true; this.redraw(); }
         return;
       case "G": this.jumpDraft(true); return;
-      case "H": case "L":
-        this.count = "";
-        this.moveTab?.(data === "L" ? 1 : -1);
-        return;
       case "v": this.visual("visual"); return;
       case "V": this.visual("visual line"); return;
     }
@@ -414,21 +458,22 @@ class VimEditor extends CustomEditor {
     }
 
     if (!"hjklwbxXdcCr".includes(data)) this.count = ""; // Every other key ignores its count.
+    const editor = this.editor;
     switch (data) {
       case "i": this.insert(); return;
-      case "a": this.send("\x1b[C"); this.insert(); return;
-      case "I": this.send("\x01"); this.insert(); return;
-      case "A": this.send("\x05"); this.insert(); return;
-      case "h": this.repeat(() => this.send("\x1b[D")); return;
-      case "j": this.repeat(() => this.send("\x1b[B")); return;
-      case "k": this.repeat(() => this.send("\x1b[A")); return;
-      case "l": this.repeat(() => this.send("\x1b[C")); return;
-      case "w": this.repeat(() => this.send("\x1b[1;5C")); return; // Ctrl-Right
-      case "b": this.repeat(() => this.send("\x1b[1;5D")); return; // Ctrl-Left
-      case "0": case "^": this.send("\x01"); return;
-      case "$": this.send("\x05"); return;
-      case "x": this.repeat(() => this.send("\x1b[3~")); return;
-      case "X": this.repeat(() => this.send("\x7f")); return;
+      case "a": editor.moveCursor(0, 1); this.insert(); return;
+      case "I": editor.moveToLineStart(); this.insert(); return;
+      case "A": editor.moveToLineEnd(); this.insert(); return;
+      case "h": this.repeat(() => editor.moveCursor(0, -1)); return;
+      case "j": this.repeat(() => this.moveRow(1)); return;
+      case "k": this.repeat(() => this.moveRow(-1)); return;
+      case "l": this.repeat(() => editor.moveCursor(0, 1)); return;
+      case "w": this.repeat(() => editor.moveWordForwards()); return;
+      case "b": this.repeat(() => editor.moveWordBackwards()); return;
+      case "0": case "^": editor.moveToLineStart(); return;
+      case "$": editor.moveToLineEnd(); return;
+      case "x": this.repeat(() => editor.handleForwardDelete()); return;
+      case "X": this.repeat(() => editor.handleBackspace()); return;
       case "d": this.beginOperator("delete"); return;
       case "c": this.beginOperator("change"); return;
       case "C": this.beginOperator("change"); this.finishOperator("$"); return;
@@ -441,9 +486,9 @@ class VimEditor extends CustomEditor {
       case ",":
         if (this.lastFind) this.find({ ...this.lastFind, direction: this.lastFind.direction === 1 ? -1 : 1 }, true);
         return;
-      case "o": this.send("\x05"); this.send("\x0a"); this.insert(); return;
-      case "O": this.send("\x01"); this.send("\x0a"); this.send("\x1b[A"); this.insert(); return;
-      case "u": this.send("\x1f"); return; // Ctrl-_, Pi's undo binding
+      case "o": editor.moveToLineEnd(); editor.addNewLine(); this.insert(); return;
+      case "O": editor.moveToLineStart(); editor.addNewLine(); editor.moveCursor(-1, 0); this.insert(); return;
+      case "u": editor.undo(); return;
       default: this.redraw(); return;
     }
   }

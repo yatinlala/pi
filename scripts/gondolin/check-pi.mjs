@@ -14,7 +14,6 @@ const cache = join(root, "cache");
 const parentDone = Promise.withResolvers();
 let requests = 0;
 let delivered = false;
-let approved = false;
 const server = createServer(async (req, res) => {
 	let data = "";
 	for await (const chunk of req) data += chunk;
@@ -97,11 +96,7 @@ try {
 		send({ type: "prompt", message: "local integration check" });
 		for await (const line of createInterface({ input: pi.stdout })) {
 			const event = JSON.parse(line);
-			if (event.type === "extension_ui_request" && event.method === "confirm") {
-				assert.match(event.title, /Pi \(local\)/);
-				approved = true;
-				send({ type: "extension_ui_response", id: event.id, confirmed: true });
-			}
+			if (event.type === "extension_ui_request") assert.notEqual(event.method, "confirm");
 			if (event.type === "extension_error" || event.success === false || event.isError || event.notifyType === "error")
 				throw new Error(line);
 			if (event.type === "agent_end") {
@@ -114,10 +109,10 @@ try {
 			}
 		}
 		assert.equal(await exit, 0);
-		assert.ok(approved && delivered);
+		assert.ok(delivered);
 		assert.equal(requests, 5);
 		console.log(
-			"PASS: packaged Pi approved a background child, read a guest file, continued, then woke with the result",
+			"PASS: packaged Pi started a background child, read a guest file, continued, then woke with the result",
 		);
 	} finally {
 		pi.kill();

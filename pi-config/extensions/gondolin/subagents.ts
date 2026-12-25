@@ -24,7 +24,7 @@ import { Type } from "typebox";
 import { createTabs } from "./tabs.ts";
 
 type Backend = "claude" | "pi";
-type Mode = "interactive" | "delegated";
+type Mode = "interactive" | "delegated" | "implementation";
 type Model = NonNullable<ExtensionContext["model"]>;
 /** What a backend supplies for one conversation. */
 export type Setup = {
@@ -47,7 +47,7 @@ type Conversation = {
 	task: string;
 	runtime: AgentSessionRuntime;
 	close: Setup["close"];
-	/** A delegated turn, from its approval prompt to its answer. */
+	/** The current delegated turn. */
 	job?: AbortController;
 };
 const busy = ({ job, runtime }: Conversation) => job !== undefined || !runtime.session.isIdle;
@@ -109,27 +109,12 @@ export function registerSubagents(
 		ctx: ExtensionContext,
 		signal?: AbortSignal,
 	) {
-		if (session.mode === "interactive") throw new Error("Interactive conversations are user-only.");
-		if (!ctx.hasUI) throw new Error("Delegation requires interactive approval.");
+		signal?.throwIfAborted();
 		if (busy(session)) throw new Error(`${session.id} is busy. Wait for the current turn to finish.`);
 		if (session.agent === "claude" && claudeBusy()) throw new Error("Claude is already running.");
 		const label = `${session.id} (${session.target})`;
 		const job = new AbortController();
 		session.job = job;
-		try {
-			tabs.update(undefined, true);
-			const approved = await ctx.ui.confirm(
-				`Send this task and workspace context to ${label}${background ? " in the background" : ""}?`,
-				task,
-				{ signal: signal ? AbortSignal.any([signal, job.signal]) : job.signal },
-			);
-			if (!approved) throw new Error("Delegation declined.");
-			signal?.throwIfAborted();
-			job.signal.throwIfAborted();
-		} catch (error) {
-			session.job = undefined;
-			throw error;
-		}
 		session.task = task;
 		const signals = [job.signal, AbortSignal.timeout(600_000)];
 		if (!background && signal) signals.push(signal);
@@ -197,22 +182,29 @@ export function registerSubagents(
 	pi.registerTool({
 		name: "subagent",
 		label: "Subagent",
-		promptSnippet: "Delegate a read-only investigation to Pi or Claude Code, or follow up by conversation ID",
+		promptSnippet: "Only delegate when the user asks: reviews to Pi or Claude Code, implementation to Claude Code",
 		description:
-			"Inspect /workspace. Pass agent to start with fresh context, or id (e.g. a1) to continue a completed conversation. Give a self-contained initial task. pi uses the current model; claude uses the Claude subscription. Requires approval each turn. Use background: true on separate calls to run independent reviews concurrently; the result arrives automatically. Only one Claude turn at a time.",
+			"Delegate only when the user explicitly asks. Work in /workspace. Read-only by default. Only when the user explicitly delegates implementation to Claude, set write: true for guest commands and workspace edits, including on follow-ups. Pass agent to start with fresh context, or id (e.g. a1) to continue a completed conversation. Give a self-contained initial task. pi uses the current model; claude uses the Claude subscription. Use background: true on separate calls to run independent reviews concurrently; the result arrives automatically. Only one Claude turn at a time.",
 		parameters: Type.Object(
 			{
 				agent: Type.Optional(Type.Union([Type.Literal("claude"), Type.Literal("pi")])),
 				id: Type.Optional(Type.String({ pattern: "^[a-z][a-z0-9-]{0,31}$" })),
 				task: Type.String({ minLength: 1, pattern: "\\S" }),
 				background: Type.Optional(Type.Boolean()),
+				write: Type.Optional(Type.Boolean({ description: "Claude only. Allow guest commands and workspace edits for this task." })),
 			},
 			{ additionalProperties: false },
 		),
 		executionMode: "sequential",
-		async execute(_id, { agent, id, task, background = false }, signal, _onUpdate, ctx) {
+		async execute(_id, { agent, id, task, background = false, write = false }, signal, _onUpdate, ctx) {
 			if ((agent === undefined) === (id === undefined)) throw new Error("Specify either agent or id.");
-			const session = agent ? await open(agent, "delegated", ctx) : lookup(id!);
+			if (write && agent === "pi") throw new Error("Only Claude supports write access.");
+			const mode = write ? "implementation" : "delegated";
+			const session = agent ? await open(agent, mode, ctx) : lookup(id!);
+			if (session.mode === "interactive") throw new Error("Interactive conversations are user-only.");
+			if (session.mode !== mode) throw new Error(write
+				? "This conversation is read-only. Start a new Claude conversation with write: true."
+				: "This conversation requires write: true on every turn.");
 			try {
 				const answer = await launch(session, task, background, ctx, signal);
 				const text = background ? answer : `${session.id} (${session.agent}):\n${answer}`;
@@ -286,7 +278,7 @@ export function registerSubagents(
 		});
 	}
 	function show(session: Conversation, ctx: ExtensionContext) {
-		const agent = session.agent === "claude" ? "Claude" : "Pi";
+		const agent = session.mode === "implementation" ? "Claude (write)" : session.agent === "claude" ? "Claude" : "Pi";
 		return tabs.open(ctx, session.id, session.runtime, () => `${agent} · ${session.name ?? session.id}`);
 	}
 

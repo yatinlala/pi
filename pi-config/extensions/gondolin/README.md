@@ -29,11 +29,11 @@ to load extension changes. Pi's normal session/resume behavior is unchanged.
   canonical project path selects a pool; overlapping sessions use separate disks.
   Stop Pi before removing unused disks.
 
-## Read-only subagents
+## Subagents
 
 `subagent({ agent: "pi", task: "Review ...", background: true })` starts an
-independent review. Omit `background` to wait for the answer. Each call requires
-approval and has a ten-minute timeout. Background results return to the parent
+independent review. Omit `background` to wait for the answer. Calls start without a
+confirmation dialog and time out after ten minutes. Background results return to the parent
 session automatically. Each new conversation gets a short ID such as `a1`.
 Use `subagent({ id: "a1", task: "Check the second finding again" })` to follow
 up. Supply either `agent` or `id`. A busy conversation cannot accept another turn.
@@ -42,6 +42,14 @@ usable as `id` or with `/attach`. `/subagents stop review` cancels that turn;
 `/subagents stop` cancels all turns. Start independent background reviews in
 separate calls to run them concurrently. The TUI previews recent text, thinking
 when available, and tool activity. Only the answer is returned to the parent.
+
+Delegation is read-only by default. To delegate implementation explicitly, ask Pi to use
+`subagent({ agent: "claude", write: true, background: true, task: "Implement ..." })`.
+`write: true` allows Claude to run guest commands and change host workspace files
+without further prompts. Claude gets the project's instructions and the
+same guest tools as an interactive Claude tab. The ten-minute timeout still applies.
+Use `write: true` again for each delegated follow-up. Read-only conversations cannot
+be upgraded, and Pi subagents are always read-only.
 
 ### Claude as the main model
 
@@ -67,7 +75,7 @@ TUI mode (`/settings`).
 
 | Input | Effect |
 | --- | --- |
-| H, L in Normal mode | Previous, next tab |
+| H, L in Normal and Visual mode | Previous, next tab |
 | Alt+K, Alt+J | The same in any mode |
 | `/attach a1` | Return to a conversation by ID or alias, also a delegated one |
 | `/detach` | Return to main. The tab keeps running. |
@@ -76,7 +84,8 @@ TUI mode (`/settings`).
 | `/quit` | Exit Pi with all tabs |
 
 Set `gondolin.tab.next` and `gondolin.tab.previous` in `keybindings.json` to change
-the keys. Conversations last until `/close`, VM stop or reset, `/reload` or exit.
+Alt+J and Alt+K. `vim.tab.next` (default `shift+l`) and `vim.tab.previous` (default
+`shift+h`) replace L and H. `[]` disables a key. Conversations last until `/close`, VM stop or reset, `/reload` or exit.
 A tab cannot fork, compact, switch models or start another session.
 
 Claude has its own tools in the guest, including Bash, Edit and Write. They run
@@ -86,7 +95,8 @@ project's approved direnv environment, as Pi's bash tool does. Pi only displays 
 settings, hooks and external MCP servers are disabled. A message sent during a
 Claude turn reaches Claude when that turn ends. A turn ends after one hour at most.
 Interactive conversations are user-only: the model cannot send to them.
-Delegated ones stay read-only in a tab, and later delegated turns see its messages.
+Delegated conversations retain their access in a tab. `Claude (write)` marks an implementation
+tab. Later delegated turns include the tab's messages.
 
 Pi uses the current model and thinking level with a fresh transcript and only
 `read`, `ls`, `find` and `grep` in the guest, even with `/vm off`. The model
@@ -123,7 +133,7 @@ starts a new process with a new placeholder. It reloads the transcript from the 
 Only one process is kept, because the guest has little memory and no swap.
 Each API reply reports the subscription's 5-hour and weekly usage. `usage.ts` shows it in the footer,
 from the first reply on.
-The host offers no ACP filesystem or terminal services. Each delegated prompt has a ten-turn
+The host offers no ACP filesystem or terminal services. Each read-only delegated prompt has a ten-turn
 Claude Code limit. No guest login or runtime download is needed.
 
 Keep the token outside all guest mounts. During a turn other guest processes

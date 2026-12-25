@@ -35,12 +35,11 @@ async function harness(replies, tools = []) {
 	const handlers = {};
 	const opened = new Map();
 	let tool;
-	const setup = async () => ({
-		model: modelRuntime.getModel("faux", id),
-		modelRuntime,
-		stream: core.streamSimple,
-		tools,
-	});
+	const modes = [];
+	const setup = async (_ctx, mode) => {
+		modes.push(mode);
+		return { model: modelRuntime.getModel("faux", id), modelRuntime, stream: core.streamSimple, tools };
+	};
 	const closeAll = registerSubagents(
 		{
 			on: (name, handler) => (handlers[name] = handler),
@@ -75,8 +74,8 @@ async function harness(replies, tools = []) {
 		cwd: agentDir,
 		model: { id: "local" },
 		thinkingLevel: "off",
-		hasUI: true,
-		ui: { confirm: async () => true, notify() {}, setWidget() {} },
+		hasUI: false,
+		ui: { notify() {}, setWidget() {} },
 	};
 	handlers.session_start({}, ctx);
 	return {
@@ -85,6 +84,7 @@ async function harness(replies, tools = []) {
 		subagents: (args) => commands.subagents(args, ctx),
 		ctx,
 		opened,
+		modes,
 		messages,
 		closeAll,
 		report: delivered.promise,
@@ -122,6 +122,20 @@ test("a delegated Pi child keeps its transcript and only has its provided tools"
 	const follow = await h.call({ id: "a1", task: "why?" });
 	assert.equal(follow.content[0].text, "a1 (pi):\nfollow-up answer");
 	assert.deepEqual(h.messages, []);
+});
+
+test("Claude implementation requires explicit write access on every turn without a confirmation dialog", async () => {
+	const h = await harness([answer("review"), answer("implemented"), answer("verified")]);
+	await assert.rejects(h.call({ agent: "pi", write: true }), /Only Claude/);
+	await h.call({ agent: "claude" });
+	await assert.rejects(h.call({ id: "a1", write: true }), /read-only/);
+	await h.call({ agent: "claude", write: true, task: "implement", background: true });
+	assert.match(await h.report, /implemented/);
+	assert.deepEqual(h.modes, ["delegated", "implementation"]);
+	await assert.rejects(h.call({ id: "a2" }), /requires write: true/);
+	const follow = { id: "a2", write: true, task: "verify" };
+	assert.match((await h.call(follow)).content[0].text, /verified/);
+	await h.closeAll();
 });
 
 test("background work outlives the launching turn and wakes the parent once", async () => {
@@ -167,7 +181,6 @@ test("a tab continues the delegated session without approval or waking the paren
 	await assert.rejects(h.call({ agent: "pi", id: "a1" }), /either agent or id/);
 	await h.call({ agent: "pi" });
 	await h.attach("a1");
-	h.ctx.ui.confirm = async () => assert.fail("Unexpected approval");
 	const { session } = h.opened.get("a1");
 	await session.prompt("private follow-up");
 	assert.deepEqual(
@@ -201,7 +214,7 @@ test("the model can never reach an interactive conversation, and stopping one le
 	assert.equal(h.messages.length, 1);
 });
 
-test("failures are delivered once without retry, and unapproved calls never launch", async () => {
+test("failures are delivered once without retry, and cancelled calls never launch", async () => {
 	let calls = 0;
 	const fail = () => {
 		calls++;
@@ -209,13 +222,8 @@ test("failures are delivered once without retry, and unapproved calls never laun
 	};
 	const h = await harness([fail, fail]);
 	const args = { agent: "pi", background: true };
-	h.ctx.hasUI = false;
-	await assert.rejects(h.call(args), /approval/);
-	h.ctx.hasUI = true;
-	h.ctx.ui.confirm = async () => false;
-	await assert.rejects(h.call(args), /declined/);
+	await assert.rejects(h.call(args, AbortSignal.abort()), { name: "AbortError" });
 	assert.equal(calls, 0);
-	h.ctx.ui.confirm = async () => true;
 	await h.call(args);
 	assert.match(await h.report, /Failed: 503 overloaded/);
 	await tick();

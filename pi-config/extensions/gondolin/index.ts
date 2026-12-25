@@ -21,6 +21,7 @@ import {
 	createFindTool,
 	createGrepTool,
 	createLsTool,
+	createReadOnlyTools,
 	createReadTool,
 	createWriteTool,
 	type EditOperations,
@@ -28,6 +29,7 @@ import {
 	getPackageDir,
 	type LsOperations,
 	type ReadOperations,
+	type ToolsOptions,
 	truncateHead,
 	type WriteOperations,
 } from "@earendil-works/pi-coding-agent";
@@ -162,13 +164,6 @@ export default function (pi: ExtensionAPI) {
 	const claudeSource = configSource && path.join(configSource, "build/claude");
 	const claudeInstalled = claudeSource && fs.existsSync(path.join(claudeSource, "claude-agent-acp"));
 	const piSource = fs.realpathSync(getPackageDir());
-	const localRead = createReadTool(localCwd);
-	const localWrite = createWriteTool(localCwd);
-	const localEdit = createEditTool(localCwd);
-	const localBash = createBashTool(localCwd);
-	const localGrep = createGrepTool(localCwd);
-	const localFind = createFindTool(localCwd);
-	const localLs = createLsTool(localCwd);
 
 	// Deliberately runtime-only: reload/restart restores sandboxing.
 	let sandboxEnabled = true;
@@ -301,12 +296,15 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	const guestRead = (guest: VM) => createReadTool(GUEST_WORKSPACE, { operations: createGondolinReadOps(guest, localCwd) });
-	const guestLs = (guest: VM) => createLsTool(GUEST_WORKSPACE, { operations: createGondolinLsOps(guest, localCwd) });
-	const guestFindTool = (guest: VM) => createFindTool(GUEST_WORKSPACE, { operations: createGondolinFindOps(guest, localCwd) });
-
-	const guestGrepTool = (guest: VM) => createGrepTool(GUEST_WORKSPACE, {
-		operations: guestGrep(guest, (file) => toGuestPath(localCwd, file)),
+	/** Options that make Pi's standard tools operate in the guest. */
+	const guestOptions = (guest: VM) => ({
+		read: { operations: createGondolinReadOps(guest, localCwd) },
+		write: { operations: createGondolinWriteOps(guest, localCwd) },
+		edit: { operations: createGondolinEditOps(guest, localCwd) },
+		bash: { operations: createGondolinBashOps(guest, localCwd) },
+		ls: { operations: createGondolinLsOps(guest, localCwd) },
+		find: { operations: createGondolinFindOps(guest, localCwd) },
+		grep: { operations: guestGrep(guest, (file) => toGuestPath(localCwd, file)) },
 	});
 
 	// Child sessions stay in this guest even with the parent's /vm off switch.
@@ -318,12 +316,11 @@ export default function (pi: ExtensionAPI) {
 		async pi(ctx) {
 			if (ctx.model?.provider === "claude-code") throw new Error("Select a Pi model first, or use claude.");
 			const guest = await ensureVm(ctx);
-			const tools = [guestRead(guest), guestLs(guest), guestFindTool(guest), guestGrepTool(guest)];
 			return {
 				model: ctx.model!,
 				modelRuntime: ctx.modelRegistry.runtime,
 				stream: (model, context, options) => ctx.modelRegistry.streamSimple(model, context, options),
-				tools,
+				tools: createReadOnlyTools(GUEST_WORKSPACE, guestOptions(guest)),
 				guest: guestSession(guest),
 			};
 		},
@@ -333,7 +330,10 @@ export default function (pi: ExtensionAPI) {
 			}
 			const guest = await ensureVm(ctx);
 			const modelRuntime = ctx.modelRegistry.runtime;
-			const bridge = createClaudeBridge(openClaude(mode));
+			// Implementations use the same guest tools and project instructions as main.
+			const bridge = createClaudeBridge(mode === "implementation"
+				? openClaude("interactive", () => instructions)
+				: openClaude(mode));
 			if (mode === "interactive") void bridge.warm("opus");
 			return {
 				...bridge,
@@ -412,27 +412,19 @@ export default function (pi: ExtensionAPI) {
 		selectTools(event.model);
 		warmClaude(event.model, ctx);
 	});
-	pi.on("before_agent_start", ({ systemPromptOptions: { appendSystemPrompt, contextFiles } }) => {
-		instructions = claudeInstructions(appendSystemPrompt, contextFiles);
+	pi.on("before_agent_start", ({ systemPrompt }) => {
+		instructions = claudeInstructions(systemPrompt);
 	});
-	function claudeInstructions(append: string, files: { path: string; content: string }[]) {
-		return [
-			append,
-			...files.map(({ path, content }) => `# ${path}\n\n${content}`),
-			`You run in the Gondolin guest at ${GUEST_WORKSPACE}. Pi's own tools, such as host_bash and subagent, are unavailable to you.`,
-		].join("\n\n");
+	/** The adjacent addendum and project context of Pi's prompt. Both may contain similar tags, so match up to the last one. */
+	function claudeInstructions(prompt: string) {
+		const sections = /^<(?:addendum|project_context)>\n[\s\S]*\n<\/(?:addendum|project_context)>$/m.exec(prompt)?.[0] ?? "";
+		return `${sections}\n\nYou run in the Gondolin guest at ${GUEST_WORKSPACE}. Pi's own tools, such as host_bash and subagent, are unavailable to you.`;
 	}
-	/** Start Claude while the user types. Pi has the prompt options only once a turn starts, so read them from its prompt. */
+	/** Start Claude while the user types. */
 	function warmClaude(model: ExtensionContext["model"], ctx: ExtensionContext) {
 		if (!claudeInstalled || model?.provider !== "claude-code") return;
-		if (!instructions) {
-			const prompt = ctx.getSystemPrompt();
-			const files = prompt.matchAll(/<project_instructions path="([^"]*)">\n([\s\S]*?)\n<\/project_instructions>/g);
-			instructions = claudeInstructions(
-				/<addendum>\n([\s\S]*?)\n<\/addendum>/.exec(prompt)?.[1] ?? "",
-				Array.from(files, ([, path, content]) => ({ path, content })),
-			);
-		}
+		// During a turn, Pi's prompt has guest paths. Keep the text that the running process started with.
+		instructions ||= claudeInstructions(ctx.getSystemPrompt());
 		void mainClaude.warm(model.id);
 	}
 
@@ -558,22 +550,26 @@ except DDGSException as error:
 	});
 
 	/** Register a standard tool that runs in the guest, or on the host after /vm off. */
-	function route<T extends TSchema, D>(local: AgentTool<T, D>, guest: (vm: VM) => Pick<AgentTool<T, D>, "execute">) {
+	function route<K extends keyof ReturnType<typeof guestOptions>, T extends TSchema, D>(
+		name: K,
+		create: (cwd: string, options?: ToolsOptions[K]) => AgentTool<T, D>,
+	) {
+		const local = create(localCwd);
 		pi.registerTool({
 			...local,
 			async execute(id, params, signal, onUpdate, ctx) {
-				const tool = sandboxEnabled ? guest(await ensureVm(ctx)) : local;
+				const tool = sandboxEnabled ? create(GUEST_WORKSPACE, guestOptions(await ensureVm(ctx))[name]) : local;
 				return tool.execute(id, params as Parameters<typeof tool.execute>[1], signal, onUpdate);
 			},
 		});
 	}
-	route(localRead, guestRead);
-	route(localWrite, (guest) => createWriteTool(GUEST_WORKSPACE, { operations: createGondolinWriteOps(guest, localCwd) }));
-	route(localEdit, (guest) => createEditTool(GUEST_WORKSPACE, { operations: createGondolinEditOps(guest, localCwd) }));
-	route(localBash, (guest) => createBashTool(GUEST_WORKSPACE, { operations: createGondolinBashOps(guest, localCwd) }));
-	route(localLs, guestLs);
-	route(localFind, guestFindTool);
-	route(localGrep, guestGrepTool);
+	route("read", createReadTool);
+	route("write", createWriteTool);
+	route("edit", createEditTool);
+	route("bash", createBashTool);
+	route("ls", createLsTool);
+	route("find", createFindTool);
+	route("grep", createGrepTool);
 
 	pi.on("user_bash", async (_event, ctx) => {
 		if (!sandboxEnabled) return;
