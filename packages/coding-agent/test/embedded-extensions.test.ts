@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -43,6 +43,8 @@ describe("embedded extensions", () => {
 
 	it("uses the embedded copy while the source is unchanged", async () => {
 		writeFileSync(join(extensionsDir, "tool", "node_modules", "dependency.js"), "");
+		// An editor's lock file points nowhere.
+		symlinkSync("user@host.1", join(extensionsDir, "tool", ".#name.ts"));
 		expect(await loadedCommands()).toEqual(["embedded"]);
 	});
 

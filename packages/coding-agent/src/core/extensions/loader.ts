@@ -622,11 +622,10 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
 	const extensionsDir = path.join(getAgentDir(), "extensions");
 	const relativePath = path.relative(extensionsDir, extensionPath);
 	const realRelativePath = path.relative(canonicalizePath(extensionsDir), canonicalizePath(extensionPath));
-	const embeddedKey = [relativePath, realRelativePath].find((key) => embeddedFactories.has(key));
-	const embedded = embeddedKey === undefined ? undefined : embeddedFactories.get(embeddedKey);
-	// An extension edited since the build loads from disk, so /reload shows the edit.
-	if (embeddedKey && embedded?.fingerprint === fingerprintExtension(extensionsDir, embeddedKey)) {
-		return embedded.factory;
+	for (const key of [relativePath, realRelativePath]) {
+		const embedded = embeddedFactories.get(key);
+		// An extension edited since the build loads from disk, so /reload shows the edit.
+		if (embedded && embedded.fingerprint === fingerprintExtension(extensionsDir, key)) return embedded.factory;
 	}
 
 	if (isCurrentCacheToken(cacheToken)) {
