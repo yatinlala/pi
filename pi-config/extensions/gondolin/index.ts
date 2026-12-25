@@ -85,19 +85,23 @@ function toGuestPath(localCwd: string, inputPath: string): string {
 	return path.posix.resolve(GUEST_WORKSPACE, toPosix(trimmed));
 }
 
+const imageTypes: Record<string, string | undefined> = {
+	".png": "image/png",
+	".jpg": "image/jpeg",
+	".jpeg": "image/jpeg",
+	".gif": "image/gif",
+	".webp": "image/webp",
+};
+
 function createGondolinReadOps(vm: VM, localCwd: string): ReadOperations {
 	return {
 		readFile: async (filePath) => vm.fs.readFile(toGuestPath(localCwd, filePath)),
 		access: async (filePath) => {
 			await vm.fs.access(toGuestPath(localCwd, filePath));
 		},
-		detectImageMimeType: async (filePath) => {
-			const ext = path.posix.extname(toGuestPath(localCwd, filePath)).toLowerCase();
-			if (ext === ".png") return "image/png";
-			if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
-			if (ext === ".gif") return "image/gif";
-			if (ext === ".webp") return "image/webp";
-			return null;
+		detectImageMimeType: async (filePath) => imageTypes[path.posix.extname(filePath.trim()).toLowerCase()],
+		async *createReadStream(filePath, { signal }) {
+			yield* await vm.fs.readFileStream(toGuestPath(localCwd, filePath), { signal });
 		},
 	};
 }
@@ -153,39 +157,23 @@ function sanitizeEnv(env: NodeJS.ProcessEnv | undefined): Record<string, string>
 function createGondolinBashOps(vm: VM, localCwd: string): BashOperations {
 	return {
 		exec: async (command, cwd, { onData, signal, timeout, env }) => {
-			if (signal?.aborted) throw new Error("aborted");
-			const guestCwd = toGuestPath(localCwd, cwd);
-			const controller = new AbortController();
-			const onAbort = () => controller.abort();
-			signal?.addEventListener("abort", onAbort, { once: true });
-
-			let timedOut = false;
-			const timer =
-				timeout && timeout > 0
-					? setTimeout(() => {
-							timedOut = true;
-							controller.abort();
-						}, timeout * 1000)
-					: undefined;
-
+			const limit = timeout && timeout > 0 ? AbortSignal.timeout(Math.ceil(timeout * 1000)) : undefined;
+			const signals = [signal, limit].filter((item) => item !== undefined);
 			try {
+				signal?.throwIfAborted();
 				const proc = vm.exec(["/bin/bash", "-lc", command], {
-					cwd: guestCwd,
+					cwd: toGuestPath(localCwd, cwd),
 					env: sanitizeEnv(env),
-					signal: controller.signal,
+					signal: AbortSignal.any(signals),
 					stdout: "pipe",
 					stderr: "pipe",
 				});
 				for await (const chunk of proc.output()) onData(chunk.data);
-				const result = await proc;
-				return { exitCode: result.exitCode };
+				return { exitCode: (await proc).exitCode };
 			} catch (error) {
 				if (signal?.aborted) throw new Error("aborted");
-				if (timedOut) throw new Error(`timeout:${timeout}`);
+				if (limit?.aborted) throw new Error(`timeout:${timeout}`);
 				throw error;
-			} finally {
-				if (timer) clearTimeout(timer);
-				signal?.removeEventListener("abort", onAbort);
 			}
 		},
 	};

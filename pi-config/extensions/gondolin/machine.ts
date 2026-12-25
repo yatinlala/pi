@@ -44,8 +44,14 @@ process.env.GONDOLIN_NATIVE_BIN ??= path.join(
 
 // Gondolin only exposes the root drive. This launcher adds the disk it is named
 // after, a balloon that returns freed guest memory to the host, and a
-// software-only display. No host GPU or sockets.
+// software-only display. No host GPU or sockets. Gondolin's file server takes
+// 100 ms to set up each queue, and more than one does not read files faster.
 const QEMU = `#!/bin/sh
+for arg; do
+  shift
+  case $arg in vhost-user-fs-device,*) arg=\${arg%num-request-queues=*}num-request-queues=1 ;; esac
+  set -- "$@" "$arg"
+done
 exec /usr/bin/qemu-system-x86_64 "$@" \\
   -drive "file=\${0%.qemu-x86_64},format=raw,if=none,id=cache,discard=unmap" \\
   -device virtio-blk-device,drive=cache \\
@@ -143,9 +149,9 @@ async function initialize(vm: VM, packages: Buffer, gitIdentity: string[]) {
 			# Not nix-daemon --store: its worker processes would not get the store, read
 			# "store = daemon" above and connect back to the daemon without end.
 			nix daemon --store "$store" </dev/null >/var/log/nix-daemon.log 2>&1 &
-			for i in $(seq 100); do
+			for i in $(seq 500); do
 				[ -S /nix/var/nix/daemon-socket/socket ] && break
-				sleep .05
+				sleep .01
 			done
 			# A real query: nix store info only does a handshake, without a working store.
 			timeout 10 su-exec pi nix path-info --all --store daemon >/dev/null || { cat /var/log/nix-daemon.log >&2; exit 1; }

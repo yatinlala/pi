@@ -188,9 +188,6 @@ export function createTabs() {
 				}
 			})();
 		},
-		async closeAll() {
-			await Promise.all([...children.keys()].map(close));
-		},
 		/** Add the tab shortcuts to one tab's session. */
 		bindKeys(pi: ExtensionAPI) {
 			const move = (step: number) => {
