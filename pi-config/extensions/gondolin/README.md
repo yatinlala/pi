@@ -22,6 +22,8 @@ to load extension changes. Pi's normal session/resume behavior is unchanged.
   and `/cache`. `/vm clean` also discards **this slot's** `/cache` after confirmation.
 - `/workspace` writes through to the launch directory. Launch in the project,
   not your home directory. Pi config and runtime mounts are read-only.
+- Commits in the guest use the project's `user.name` and `user.email` from the host's
+  git configuration, read when the guest starts. No other host git settings are copied.
 - `/cache` and the guest's own packages are on a sparse 32 GiB guest disk under
   `$XDG_CACHE_HOME/pi-gondolin/projects` (default `~/.cache/pi-gondolin`). A
   canonical project path selects a pool; overlapping sessions use separate disks.

@@ -9,6 +9,8 @@ const cacheHome = path.join(os.homedir(), '.cache');
 const root = fs.mkdtempSync(path.join(cacheHome, 'pi-machine-test-'));
 fs.symlinkSync(path.join(cacheHome, 'gondolin'), path.join(root, 'gondolin'));
 process.env.XDG_CACHE_HOME = root;
+process.env.GIT_CONFIG_GLOBAL = path.join(root, 'gitconfig');
+fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[user]\n\tname = Test O\'Name\n\temail = test@example.com\n');
 const { boot, reserveDisk } = await import('../extensions/gondolin/machine.ts');
 
 const project = path.join(root, 'project');
@@ -47,6 +49,8 @@ try {
     test "$(id -un)" = pi
     test "$(stat -c %u /tmp/owned)" = "$(id -u)"
     test "$HOME" = /home/pi
+    test "$(git config user.name)" = "Test O'Name"
+    test "$(git config user.email)" = test@example.com
     sudo -n touch /etc/guest-only
     touch /cache/warm
     echo 'export PROBE=$(direnv_layout_dir)' > .envrc
@@ -104,7 +108,7 @@ NIX
     test -f /cache/warm
     test ! -e ${output}
   `), '');
-  console.log('PASS: non-root RPC, sudo, direnv, sandboxed build, Hyprland, exclusive slots, warm cache, fresh store and fresh root');
+  console.log('PASS: non-root RPC, sudo, git identity, direnv, sandboxed build, Hyprland, exclusive slots, warm cache, fresh store and fresh root');
 } finally {
   fs.rmSync(root, { recursive: true });
 }

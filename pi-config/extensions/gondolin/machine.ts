@@ -59,6 +59,7 @@ export async function boot(project: string, disk: string, mounts: Record<string,
 	const qemuPath = `${disk}.qemu-x86_64`;
 	// Gondolin checks QEMU's features again whenever this file changes.
 	if (!fs.existsSync(qemuPath) || fs.readFileSync(qemuPath, "utf8") !== QEMU) fs.writeFileSync(qemuPath, QEMU, { mode: 0o700 });
+	const gitIdentity = ["user.name", "user.email"].map((key) => hostGitConfig(project, key));
 	const vm = await VM.create({
 		sessionLabel: `pi ${path.basename(project)}`,
 		httpHooks,
@@ -69,7 +70,12 @@ export async function boot(project: string, disk: string, mounts: Record<string,
 		env: { XDG_CACHE_HOME: "/cache", NIX_SSL_CERT_FILE: "/run/gondolin/ca-certificates.crt" },
 		vfs: { mounts: { ...mounts, "/host/nix/store": new ReadonlyProvider(new RealFSProvider("/nix/store")) } },
 	});
-	return initialize(vm, copyNixDatabase());
+	return initialize(vm, copyNixDatabase(), gitIdentity);
+}
+
+/** The host's value of a git setting in `project`, or "" if it is unset. */
+function hostGitConfig(project: string, key: string): string {
+	return execFileSync("git", ["config", "--default", "", "--get", key], { cwd: project, encoding: "utf8" }).trim();
 }
 
 // Nix ignores store files that its database does not list. A running host keeps
@@ -106,12 +112,14 @@ export async function versionMismatch(vm: VM): Promise<string | undefined> {
 // above. The guest layer starts empty on every boot, so it never refers to
 // packages that the host has since removed. Clients, including root, must use
 // the daemon: opening /nix as a plain local store would bypass the layering.
-async function initialize(vm: VM, packages: Buffer) {
+async function initialize(vm: VM, packages: Buffer, gitIdentity: string[]) {
 	try {
 		await vm.fs.writeFile("/tmp/db.sqlite", packages);
 		await vm.fs.writeFile("/tmp/schema", fs.readFileSync("/nix/var/nix/db/schema"));
 		// Gondolin extracts APKs without running pre-install scripts or OpenRC.
 		const setup = await vm.exec(["/usr/bin/sudo", "-n", "/bin/sh", "-ec", `
+			[ -z "$1" ] || git config --system user.name "$1"
+			[ -z "$2" ] || git config --system user.email "$2"
 			mount -o discard /dev/vdb /mnt
 			rm -rf /mnt/nix /mnt/upper /mnt/work
 			mkdir -p /mnt/nix/store /mnt/upper /mnt/work /mnt/cache /nix /cache /host/nix/var/nix/db
@@ -141,7 +149,7 @@ async function initialize(vm: VM, packages: Buffer) {
 			done
 			# A real query: nix store info only does a handshake, without a working store.
 			timeout 10 su-exec pi nix path-info --all --store daemon >/dev/null || { cat /var/log/nix-daemon.log >&2; exit 1; }
-		`]);
+		`, "sh", ...gitIdentity]);
 		if (setup.exitCode !== 0) throw new Error(`Guest setup failed: ${setup.stderr}`);
 		return vm;
 	} catch (error) {
