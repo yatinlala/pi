@@ -17,7 +17,6 @@ from how direnv, nix-direnv and Git work.
   Make them read-only in the VM. Commits should still work, but `git config` and
   `git remote add` will not. Also handle worktrees and submodules, whose Git
   directories are elsewhere.
-- [ ] Claude Code as a subagent worker. 
 
 Scripts that the agent edits and the user then runs on the host, such as `build.sh`,
 still need review.
