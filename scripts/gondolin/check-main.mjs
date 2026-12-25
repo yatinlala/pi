@@ -97,7 +97,7 @@ try {
 		type("first");
 		console.log((await see(/<new opus rules=True seen=first last=first>/)).replace(/\n\s*\n+/g, "\n"));
 		type("second");
-		await see(/<resume opus rules=True seen= last=second>/);
+		await see(/<new opus rules=True seen= last=second>/);
 		console.log("PASS: Claude is the default model, keeps its conversation and gets the project rules");
 
 		await switchTo("mock/local");

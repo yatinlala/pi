@@ -113,12 +113,15 @@ mkdir -p ~/.local/state/pi
 chmod 600 ~/.local/state/pi/claude-token
 ```
 
-Each prompt starts a new guest ACP process with a fresh placeholder.
-Claude Code reloads that conversation's transcript from its temporary guest home.
+The conversation that ran last keeps its guest ACP process, so a follow-up starts at once.
+The process gets a random placeholder, which the host accepts only while a turn runs.
+Another conversation, model or system prompt, an interrupt or a failure starts a new process
+with a new placeholder. It reloads the transcript from the conversation's temporary guest home.
+Only one process is kept, because the guest has little memory and no swap.
 The host offers no ACP filesystem or terminal services. Each delegated prompt has a ten-turn
 Claude Code limit. No guest login or runtime download is needed.
 
-Keep the token outside all guest mounts. During a call other guest processes
+Keep the token outside all guest mounts. During a turn other guest processes
 could use its temporary placeholder to consume subscription usage. The host
 substitutes the token only for HTTPS Messages requests. Remove the host file
 to disable future calls. Run `bun scripts/check-gondolin-claude.mjs` from the

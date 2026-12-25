@@ -16,6 +16,8 @@ import {
 	createReadToolDefinition,
 	createWriteToolDefinition,
 	serializeConversation,
+	type ExtensionAPI,
+	type ExtensionUIContext,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
@@ -33,17 +35,19 @@ export type AcpUpdate = {
 	rawOutput?: unknown;
 	content?: { type?: string; text?: string };
 	used?: number;
+	/** Claude waits before it repeats a failed API request. */
+	retry?: { attempt?: number; max_retries?: number; retry_delay_ms?: number; error_status?: number | null };
 	_meta?: {
 		claudeCode?: { toolName?: string; parentToolUseId?: string; toolResponse?: { structuredPatch?: Hunk[] } };
 	};
 };
-/** Run one turn of one Claude conversation. Resolves when Claude has stored it and its credential is revoked. */
-export type RunTurn = (
-	prompt: PromptBlock[],
-	model: string,
-	signal: AbortSignal,
-	onUpdate: (update: AcpUpdate) => void,
-) => Promise<void>;
+/** One Claude conversation. */
+export type Conversation = {
+	/** Run one turn. Resolves when it ended and its credential is revoked. */
+	prompt(prompt: PromptBlock[], model: string, signal: AbortSignal, onUpdate: (update: AcpUpdate) => void): Promise<void>;
+	/** End its process, if it has one. */
+	close(): Promise<void>;
+};
 
 type Args = ToolCall["arguments"];
 type Result = AgentToolResult<{ diff: string } | undefined>;
@@ -77,10 +81,11 @@ const nativeTools: Record<string, string> = {
  * Pi's stream function and display-only tools for one Pi session. `open` starts a Claude conversation.
  * Claude keeps its own history. It gets Pi's transcript when it has not seen this branch.
  */
-export function createClaudeBridge(open: () => RunTurn) {
+export function createClaudeBridge(open: () => Conversation) {
 	let turn: Turn | undefined;
 	let previous = Promise.resolve();
-	let run = open();
+	let conversation: Conversation | undefined;
+	let ui: ExtensionUIContext | undefined;
 	/** Timestamp of the last user message that Claude received. */
 	let seen: number | undefined;
 
@@ -103,11 +108,17 @@ export function createClaudeBridge(open: () => RunTurn) {
 		return blocks;
 	}
 
-	function start(messages: Message[], model: { id: string; provider: string }, signal: AbortSignal): Turn | undefined {
+	async function start(messages: Message[], model: { id: string; provider: string }, signal: AbortSignal): Promise<Turn | undefined> {
+		// A cancelled turn decides only at its end whether Claude received its message.
+		await previous;
+		signal.throwIfAborted();
 		const prompt = unseen(messages, model.provider);
 		if (!prompt.length) return;
 		const resumed = seen !== undefined;
-		if (!resumed) run = open();
+		if (!resumed) {
+			void conversation?.close();
+			conversation = open();
+		}
 		seen = messages.findLast((message) => message.role === "user")!.timestamp;
 		const current: Turn = { signal, queue: [], calls: new Map() };
 		let delivered = false;
@@ -122,14 +133,12 @@ export function createClaudeBridge(open: () => RunTurn) {
 		// Cancel the view at once. The guest process may take a moment to stop.
 		const cancel = () => end(signal.reason);
 		signal.addEventListener("abort", cancel, { once: true });
-		const send = run;
-		previous = previous
-			.then(() =>
-				send(prompt, model.id, signal, (update) => {
-					delivered = true;
-					if (track(current.calls, update)) push(update);
-				}),
-			)
+		previous = conversation!
+			.prompt(prompt, model.id, signal, (update) => {
+				delivered = true;
+				showRetry(update.retry);
+				if (track(current.calls, update)) push(update);
+			})
 			.then(
 				() => end(),
 				(error) => {
@@ -139,8 +148,21 @@ export function createClaudeBridge(open: () => RunTurn) {
 					end(lost ? new Error(`${error instanceof Error ? error.message : error}\n${note}`) : error);
 				},
 			)
-			.finally(() => signal.removeEventListener("abort", cancel));
+			.finally(() => {
+				signal.removeEventListener("abort", cancel);
+				showRetry();
+			});
 		return current;
+	}
+
+	let retrying = false;
+	function showRetry(retry?: AcpUpdate["retry"]) {
+		if (!retry && !retrying) return;
+		retrying = retry !== undefined;
+		ui?.setWorkingMessage(
+			retry &&
+				`Claude API error ${retry.error_status ?? "(no response)"}. Retry ${retry.attempt} of ${retry.max_retries} in ${Math.ceil((retry.retry_delay_ms ?? 0) / 1000)} s`,
+		);
 	}
 
 	const stream: StreamFn = (model, context, options) => {
@@ -186,7 +208,7 @@ export function createClaudeBridge(open: () => RunTurn) {
 			signal.throwIfAborted();
 			// Between tool results the turn is still running. A cancelled one is not.
 			if (turn?.signal.aborted) turn = undefined;
-			turn ??= start(context.messages, model, signal);
+			turn ??= await start(context.messages, model, signal);
 			// Pi retries failed requests. Claude already has this prompt and may have acted on it.
 			if (!turn) throw new Error("Claude did not finish. Send a message to continue.");
 			out.push({ type: "start", partial });
@@ -204,7 +226,7 @@ export function createClaudeBridge(open: () => RunTurn) {
 					turn = undefined;
 					if (update.error) throw update.error;
 					// Messages sent during the turn could not reach Claude until now.
-					turn = start(context.messages, model, signal);
+					turn = await start(context.messages, model, signal);
 					if (turn) continue;
 					closeText();
 					out.push({ type: "done", reason: "stop", message: partial });
@@ -295,8 +317,18 @@ export function createClaudeBridge(open: () => RunTurn) {
 		stream,
 		tools,
 		/** Start over from Pi's transcript, because the guest that kept Claude's history is gone. */
-		reset() {
+		async reset() {
 			seen = undefined;
+			await conversation?.close();
+		},
+		async close() {
+			await conversation?.close();
+		},
+		/** Show API retries in the working message of this session. */
+		watch(pi: ExtensionAPI) {
+			pi.on("agent_start", (_event, ctx) => {
+				ui = ctx.ui;
+			});
 		},
 	};
 }

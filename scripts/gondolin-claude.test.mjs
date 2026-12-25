@@ -2,6 +2,7 @@
 import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { createClaudeRunner } from "../pi-config/extensions/gondolin/claude.mjs";
 
 const prompt = [{ type: "text", text: "task" }];
@@ -37,7 +38,7 @@ test("ACP streams only current updates and cancels an unresponsive prompt", asyn
 			},
 		}),
 	};
-	const run = createClaudeRunner().conversation();
+	const { prompt: run } = createClaudeRunner().conversation();
 	await assert.rejects(
 		run(vm, token, prompt, controller.signal, (update) => {
 			events.push([update.sessionUpdate, update.content.text]);
@@ -69,8 +70,9 @@ test("only an active delegation can authorize an HTTPS Messages POST", async () 
 			return { stdout, write: () => true, kill: () => stdout.end(), result: new Promise(() => {}) };
 		},
 	};
-	const pending = runner.conversation()(vm, token, prompt, controller.signal);
-	await assert.rejects(runner.conversation()(vm, token, prompt, controller.signal), /already running/);
+	const pending = runner.conversation().prompt(vm, token, prompt, controller.signal);
+	await assert.rejects(runner.conversation().prompt(vm, token, prompt, controller.signal), /already running/);
+	await setImmediate();
 	for (const url of [endpoint, `${endpoint}?beta=true`]) {
 		const result = runner.onRequest(request(bearer, url));
 		assert.equal(result.headers.get("authorization"), `Bearer ${token}`);
@@ -88,16 +90,84 @@ test("only an active delegation can authorize an HTTPS Messages POST", async () 
 		assert.equal(denied.headers.get("authorization"), bearer);
 	}
 	controller.abort();
-	assert.equal(runner.onRequest(request(bearer)), undefined);
-	stdout.end();
+	assert.equal(runner.onRequest(request(bearer)).status, 403);
 	await assert.rejects(pending, { name: "AbortError" });
 	const stale = bearer;
-	const next = runner.conversation()(vm, token, prompt, new AbortController().signal);
+	const next = runner.conversation().prompt(vm, token, prompt, new AbortController().signal);
+	await setImmediate();
 	assert.notEqual(stale, bearer);
 	assert.equal(runner.onRequest(request(stale)), undefined);
 	stdout.end();
 	await assert.rejects(next, /ACP closed/);
-	assert.equal(runner.onRequest(request(bearer)), undefined);
+	assert.equal(runner.onRequest(request(bearer)).status, 403);
+});
+
+test("a conversation keeps its process, and its bearer works only during turns", async () => {
+	const runner = createClaudeRunner();
+	const processes = [];
+	let during;
+	const vm = {
+		exec(args) {
+			const stdout = new PassThrough();
+			const exit = Promise.withResolvers();
+			const send = (message) => stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+			const process = { methods: [], bearer: `Bearer ${args.find((arg) => arg.startsWith("CLAUDE_CODE_OAUTH_TOKEN=")).split("=")[1]}` };
+			processes.push(process);
+			process.crash = () => stdout.end();
+			return {
+				stdout,
+				result: exit.promise,
+				kill: () => stdout.end(),
+				end: () => exit.resolve({ ok: true }),
+				write(line) {
+					const { method, id, params } = JSON.parse(line);
+					process.methods.push(method);
+					let result = {};
+					if (method === "initialize")
+						result = { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } };
+					if (method === "session/new") result = { sessionId: `s${processes.length}` };
+					if (method === "session/resume") process.resumed = params.sessionId;
+					if (method === "session/prompt") {
+						during = runner.onRequest(request(process.bearer));
+						const message = { type: "system", subtype: "api_retry", attempt: 1 };
+						send({ method: "_claude/sdkMessage", params: { sessionId: process.resumed ?? "s1", message } });
+						result = { stopReason: "end_turn" };
+					}
+					if (id !== undefined) send({ id, result });
+					return true;
+				},
+			};
+		},
+	};
+	const updates = [];
+	const ask = (conversation, options) =>
+		conversation.prompt(vm, token, prompt, new AbortController().signal, (update) => updates.push(update), options);
+	const first = runner.conversation();
+	for (let turn = 0; turn < 2; turn++) {
+		await ask(first);
+		assert.equal(during.headers.get("authorization"), `Bearer ${token}`);
+		const idle = request(processes[0].bearer);
+		assert.equal(runner.onRequest(idle).status, 403);
+		assert.equal(idle.headers.get("authorization"), processes[0].bearer);
+	}
+	assert.equal(updates[0].retry.attempt, 1);
+	assert.deepEqual(processes[0].methods, ["initialize", "session/new", "session/prompt", "session/prompt"]);
+
+	await ask(first, { model: "sonnet" });
+	assert.equal(processes[0].methods.at(-1), "session/close");
+	await ask(first, { model: "sonnet", append: "rules" });
+	processes[2].crash();
+	await setImmediate();
+	await ask(first, { model: "sonnet", append: "rules" });
+	// Only the conversation that ran last keeps a process.
+	await ask(runner.conversation());
+	assert.equal(processes[3].methods.at(-1), "session/close");
+	await ask(first);
+	assert.deepEqual(processes.map(({ resumed }) => resumed), [undefined, "s1", "s1", "s1", undefined, "s1"]);
+	assert.equal(new Set(processes.map(({ bearer }) => bearer)).size, 6);
+	await first.close();
+	assert.equal(processes[5].methods.at(-1), "session/close");
+	assert.equal(runner.onRequest(request(processes[5].bearer)), undefined);
 });
 
 test("interactive turns allow guest tools once and delegated turns allow nothing", async () => {
@@ -152,7 +222,7 @@ test("interactive turns allow guest tools once and delegated turns allow nothing
 				},
 			}),
 		};
-		await createClaudeRunner().conversation(mode)(vm, token, prompt, new AbortController().signal, () => {});
+		await createClaudeRunner().conversation(mode).prompt(vm, token, prompt, new AbortController().signal, () => {});
 		assert.deepEqual(answers, outcomes, mode);
 		assert.equal(methods.includes("default"), mode === "interactive");
 	}

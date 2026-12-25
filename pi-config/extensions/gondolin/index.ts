@@ -5,7 +5,7 @@ import path from "node:path";
 import { ReadonlyProvider, RealFSProvider, type VM } from "@earendil-works/gondolin";
 import { Type } from "typebox";
 import { createClaudeRunner } from "./claude.mjs";
-import { createClaudeBridge, type RunTurn } from "./bridge.ts";
+import { type Conversation, createClaudeBridge } from "./bridge.ts";
 import { registerSubagents } from "./subagents.ts";
 import { importClipboardFiles } from "./clipboard.ts";
 import { boot, reserveDisk, versionMismatch } from "./machine.ts";
@@ -471,7 +471,7 @@ export default function (pi: ExtensionAPI) {
 
 	async function stopVm() {
 		await closeConversations();
-		mainClaude.reset();
+		await mainClaude.reset();
 		const active = vm ?? (await vmStarting);
 		vm = undefined;
 		if (!active) return;
@@ -548,23 +548,30 @@ export default function (pi: ExtensionAPI) {
 			}
 			const guest = await ensureVm(ctx);
 			const { modelRuntime } = childRuntime(ctx);
+			const bridge = createClaudeBridge(openClaude(mode));
 			return {
-				...createClaudeBridge(openClaude(mode)),
+				...bridge,
 				model: modelRuntime.getModel("claude-code", "opus")!,
 				modelRuntime,
-				guest: guestSession(guest),
+				guest(child) {
+					guestSession(guest)(child);
+					bridge.watch(child);
+				},
 			};
 		},
 	});
 
 	/** Claude conversations in the guest. `append` adds to Claude Code's own system prompt. */
 	function openClaude(mode: "interactive" | "delegated", append?: () => string) {
-		return (): RunTurn => {
-			const prompt = claude.conversation(mode);
-			return async (blocks, model, signal, onUpdate) => {
-				// The bearer must not outlive an abandoned turn.
-				const limit = AbortSignal.any([signal, AbortSignal.timeout(3_600_000)]);
-				await prompt(await ensureVm(), readClaudeToken(), blocks, limit, onUpdate, { model, append: append?.() });
+		return (): Conversation => {
+			const { prompt, close } = claude.conversation(mode);
+			return {
+				close,
+				async prompt(blocks, model, signal, onUpdate) {
+					// The bearer must not outlive an abandoned turn.
+					const limit = AbortSignal.any([signal, AbortSignal.timeout(3_600_000)]);
+					await prompt(await ensureVm(), readClaudeToken(), blocks, limit, onUpdate, { model, append: append?.() });
+				},
 			};
 		};
 	}
@@ -576,6 +583,7 @@ export default function (pi: ExtensionAPI) {
 	const claudeTools = mainClaude.tools.map((tool) => tool.name);
 	if (claudeInstalled) {
 		for (const tool of mainClaude.tools) pi.registerTool({ ...tool, defaultActive: false });
+		mainClaude.watch(pi);
 		pi.registerProvider("claude-code", {
 			name: "Claude Code",
 			baseUrl: "https://claude.invalid",
@@ -595,7 +603,9 @@ export default function (pi: ExtensionAPI) {
 				// A summary, for example for /compact. It must not enter the conversation.
 				const system = getCurrentSystemPrompt(context.messages);
 				const once = createClaudeBridge(openClaude("delegated", () => system));
-				return once.stream(model, context, options) as AssistantMessageEventStream;
+				const summary = once.stream(model, context, options) as AssistantMessageEventStream;
+				void summary.result().finally(() => once.close());
+				return summary;
 			},
 		});
 	}

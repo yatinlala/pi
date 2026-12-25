@@ -35,6 +35,8 @@ export type Setup = {
 	tools: ToolDefinition[];
 	/** Routes `!` commands and pasted files to the guest. */
 	guest?: ExtensionFactory;
+	/** Release what the backend keeps for the conversation. */
+	close?: () => Promise<void>;
 };
 type Conversation = {
 	id: string;
@@ -44,6 +46,7 @@ type Conversation = {
 	target: string;
 	task: string;
 	runtime: AgentSessionRuntime;
+	close: Setup["close"];
 	/** A delegated turn, from its approval prompt to its answer. */
 	job?: AbortController;
 };
@@ -86,7 +89,7 @@ export function registerSubagents(
 				return { action: "handled" };
 			});
 		});
-		const session: Conversation = { id, mode, agent, target, task: "", runtime };
+		const session: Conversation = { id, mode, agent, target, task: "", runtime, close: setup.close };
 		sessions.set(id, session);
 		return session;
 	}
@@ -96,6 +99,7 @@ export function registerSubagents(
 		session.job?.abort();
 		if (tabs.has(session.id)) await tabs.close(session.id);
 		else await session.runtime.dispose();
+		await session.close?.();
 	}
 
 	async function launch(

@@ -11,12 +11,18 @@ const user = (content) => ({ role: "user", content, timestamp: ++clock });
 /** Claude answers each prompt with the next script. `turns` lists conversation number and prompt. */
 function harness(...scripts) {
 	const turns = [];
+	const closed = [];
 	let conversations = 0;
 	const bridge = createClaudeBridge(() => {
 		const conversation = ++conversations;
-		return async (prompt, _model, _signal, onUpdate) => {
-			turns.push([conversation - 1, prompt.map((block) => block.text).join("|")]);
-			await scripts.shift()(onUpdate);
+		return {
+			async prompt(prompt, _model, _signal, onUpdate) {
+				turns.push([conversation, prompt.map((block) => block.text).join("|")]);
+				await scripts.shift()(onUpdate);
+			},
+			async close() {
+				closed.push(conversation);
+			},
 		};
 	});
 	const controller = new AbortController();
@@ -24,7 +30,7 @@ function harness(...scripts) {
 		const answer = await bridge.stream(model, { messages }, { signal }).result();
 		return { ...answer, timestamp: ++clock };
 	};
-	return { bridge, ask, turns };
+	return { bridge, ask, turns, closed };
 }
 const say = (value) => (onUpdate) => onUpdate(text(value));
 
@@ -77,6 +83,40 @@ test("a retry never sends a prompt again, and an undelivered prompt restarts Cla
 		[1, 1, 1, 2],
 	);
 	assert.match(turns[3][1], /\[Assistant\]: ok[\s\S]*\|c$/);
+});
+
+test("a message after an interrupt waits until Claude's receipt of the last one is known", async () => {
+	const stopped = Promise.withResolvers();
+	const { ask, turns, closed } = harness(say("one"), () => stopped.promise, say("two"));
+	const messages = [user("a")];
+	messages.push(await ask(messages), user("b"));
+	const interrupt = new AbortController();
+	const cancelled = ask(messages, interrupt.signal);
+	await new Promise(setImmediate);
+	interrupt.abort();
+	messages.push(await cancelled, user("c"));
+	assert.equal(messages[3].stopReason, "aborted");
+	// The guest process stops only after the next message was sent.
+	const answer = ask(messages);
+	await new Promise(setImmediate);
+	assert.equal(turns.length, 2);
+	stopped.reject(new Error("aborted"));
+	assert.equal((await answer).content[0].text, "two");
+	assert.equal(turns.length, 3);
+	assert.match(turns[2][1], /\[Assistant\]: one[\s\S]*\[User\]: b[\s\S]*\|c$/);
+	assert.deepEqual(closed, [1]);
+});
+
+test("API retries show in the working message until Claude continues", async () => {
+	const retry = { attempt: 2, max_retries: 10, retry_delay_ms: 1500, error_status: 529 };
+	const { bridge, ask } = harness((onUpdate) => {
+		onUpdate({ sessionUpdate: "api_retry", retry });
+		onUpdate(text("ok"));
+	});
+	const shown = [];
+	bridge.watch({ on: (_name, handler) => handler({}, { ui: { setWorkingMessage: (value) => shown.push(value) } }) });
+	assert.equal((await ask([user("a")])).content[0].text, "ok");
+	assert.deepEqual(shown, ["Claude API error 529. Retry 2 of 10 in 2 s", undefined]);
 });
 
 test("late arguments reach the call, and a message during a turn follows it", async () => {

@@ -1,34 +1,42 @@
-// Claude retains its transcript in the guest. Each turn gets a new bearer.
+// Claude retains its transcript in the guest. Each process gets a new bearer, which works only during a turn.
 import { randomBytes } from "node:crypto";
-import { promptAcp } from "./acp.mjs";
+import { startAcp } from "./acp.mjs";
 
 const tools = ["Read", "Glob", "Grep"];
 const defaults = { settingSources: [], strictMcpConfig: true, allowDangerouslySkipPermissions: false };
 // Plan mode needs an approval that this client never gives.
-const native = { claudeCode: { options: { ...defaults, disallowedTools: ["EnterPlanMode"] } } };
+const native = { ...defaults, disallowedTools: ["EnterPlanMode"] };
 const readOnly = {
-	claudeCode: {
-		options: {
-			...defaults,
-			tools,
-			allowedTools: tools,
-			maxTurns: 10,
-			extraArgs: { restricted: null, "disable-slash-commands": null, "no-chrome": null },
-		},
-	},
+	...defaults,
+	tools,
+	allowedTools: tools,
+	maxTurns: 10,
+	extraArgs: { restricted: null, "disable-slash-commands": null, "no-chrome": null },
 };
 
 // ACP kinds of ordinary guest tools. Mode switches and unknown requests stay denied.
 const guestKinds = new Set(["read", "edit", "delete", "move", "search", "execute", "think", "fetch"]);
 const allowGuestTool = (toolCall) => guestKinds.has(toolCall?.kind);
 
+/** Runs one turn at a time and keeps one process: a guest has little memory and no swap. */
 export function createClaudeRunner() {
+	/** The running turn. The real token is usable only while it is set. */
 	let active;
+	/** The process of the conversation that ran last. */
+	let live;
+
+	async function stopLive() {
+		const agent = live?.agent;
+		live = undefined;
+		await agent?.stop();
+	}
 	return {
 		onRequest(request) {
-			if (!active || active.signal.aborted || request.headers.get("authorization") !== active.bearer) return;
+			if (!live || request.headers.get("authorization") !== live.bearer) return;
 			const url = new URL(request.url);
 			if (
+				!active ||
+				active.signal.aborted ||
 				request.method !== "POST" ||
 				url.origin !== "https://api.anthropic.com" ||
 				url.pathname !== "/v1/messages" ||
@@ -42,48 +50,61 @@ export function createClaudeRunner() {
 		conversation(mode = "delegated") {
 			const interactive = mode === "interactive";
 			const home = `/tmp/claude-${randomBytes(16).toString("hex")}`;
-			const session = {};
-			// `append` adds to Claude Code's own system prompt.
-			return async (vm, token, prompt, signal, onUpdate, /** @type {{ model?: string, append?: string }} */ { model = "opus", append } = {}) => {
-				const { options } = (interactive ? native : readOnly).claudeCode;
+			const conversation = { prompt, close };
+			let sessionId;
+
+			function start(vm, model, append) {
+				const placeholder = randomBytes(32).toString("hex");
+				const argv = [
+					"/usr/bin/env",
+					...(interactive ? [] : ["-i", "PATH=/usr/bin:/bin", `HOME=${home}`]),
+					`CLAUDE_CONFIG_DIR=${home}/.claude`,
+					"NODE_EXTRA_CA_CERTS=/run/gondolin/ca-certificates.crt",
+					"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+					"CLAUDE_CODE_EXECUTABLE=/opt/claude/claude",
+					`CLAUDE_CODE_OAUTH_TOKEN=${placeholder}`,
+					// A login shell loads the project's approved direnv environment, as in Pi's bash tool.
+					...(interactive ? ["/bin/bash", "-lc", "exec /opt/claude/claude-agent-acp"] : ["/opt/claude/claude-agent-acp"]),
+				];
 				const metadata = {
-					claudeCode: { options: { ...options, model } },
+					claudeCode: {
+						options: { ...(interactive ? native : readOnly), model },
+						emitRawSDKMessages: [{ type: "system", subtype: "api_retry" }],
+					},
 					...(append ? { systemPrompt: { append } } : {}),
 				};
-				if (!token || !prompt.length) throw new Error("Claude requires a token and a prompt");
+				const agent = startAcp(vm, argv, { resume: sessionId, metadata, permission: interactive ? allowGuestTool : undefined });
+				return { conversation, model, append, agent, bearer: `Bearer ${placeholder}` };
+			}
+			/** `append` adds to Claude Code's own system prompt. It and the model are fixed for a process. */
+			async function prompt(vm, token, blocks, signal, onUpdate, /** @type {{ model?: string, append?: string }} */ { model = "opus", append } = {}) {
+				if (!token || !blocks.length) throw new Error("Claude requires a token and a prompt");
 				if (active) throw new Error("Claude is already running in another conversation.");
 				signal.throwIfAborted();
-				const placeholder = randomBytes(32).toString("hex");
-				const lease = { bearer: `Bearer ${placeholder}`, token, signal };
-				active = lease;
+				active = { token, signal };
 				try {
-					await promptAcp(
-						vm,
-						[
-							"/usr/bin/env",
-							...(interactive ? [] : ["-i", "PATH=/usr/bin:/bin", `HOME=${home}`]),
-							`CLAUDE_CONFIG_DIR=${home}/.claude`,
-							"NODE_EXTRA_CA_CERTS=/run/gondolin/ca-certificates.crt",
-							"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-							"CLAUDE_CODE_EXECUTABLE=/opt/claude/claude",
-							`CLAUDE_CODE_OAUTH_TOKEN=${placeholder}`,
-							// A login shell loads the project's approved direnv environment, as in Pi's bash tool.
-							...(interactive ? ["/bin/bash", "-lc", "exec /opt/claude/claude-agent-acp"] : ["/opt/claude/claude-agent-acp"]),
-						],
-						session,
-						metadata,
-						prompt,
-						signal,
-						onUpdate,
-						interactive ? allowGuestTool : undefined,
-						() => {
-							if (active === lease) active = undefined;
-						},
-					);
+					const reusable =
+						live?.conversation === conversation && live.agent.alive && live.model === model && live.append === append;
+					if (!reusable) {
+						await stopLive();
+						signal.throwIfAborted();
+						live = start(vm, model, append);
+					}
+					const { agent } = live;
+					try {
+						await agent.prompt(blocks, signal, onUpdate);
+					} finally {
+						sessionId = agent.sessionId;
+					}
 				} finally {
-					if (active === lease) active = undefined;
+					active = undefined;
 				}
-			};
+			}
+			/** End this conversation's process. */
+			async function close() {
+				if (live?.conversation === conversation) await stopLive();
+			}
+			return conversation;
 		},
 	};
 }

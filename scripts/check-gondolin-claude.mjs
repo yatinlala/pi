@@ -84,14 +84,14 @@ try {
 		turn = 2;
 		assert.equal(await ask(delegated, "Follow up"), "SECOND_OK");
 		assert.ok(sawHistory);
-		assert.notEqual(placeholder, first);
+		assert.equal(placeholder, first);
 		const replay = new Request("https://api.anthropic.com/v1/messages", {
 			method: "POST",
 			headers: { authorization: placeholder },
 		});
-		assert.equal(runner.onRequest(replay), undefined);
+		assert.equal(runner.onRequest(replay).status, 403);
 		assert.equal(replay.headers.get("authorization"), placeholder);
-		console.log("PASS: restricted Claude reloaded history across two processes with different temporary bearers");
+		console.log("PASS: restricted Claude kept one process, whose bearer is refused between turns");
 
 		const interactive = await open(vm, "interactive");
 		for (turn of [3, 4]) {
@@ -128,13 +128,14 @@ async function open(vm, mode) {
 		models: [{ ...model, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
 	});
 	const bridge = createClaudeBridge(() => {
-		const run = runner.conversation(mode);
-		return (prompt, _model, signal, onUpdate) =>
+		const { prompt: run, close } = runner.conversation(mode);
+		const prompt = (prompt, _model, signal, onUpdate) =>
 			run(vm, token, prompt, AbortSignal.any([signal, AbortSignal.timeout(45_000)]), onUpdate, {
 				// A main session can change Claude's model between turns.
 				model: turn === 4 ? "sonnet" : "opus",
 				append: "APPENDED_RULES",
 			});
+		return { prompt, close };
 	});
 	const setup = { ...bridge, model: modelRuntime.getModel("claude-code", "opus"), modelRuntime };
 	return createRuntime(workspace, "off", setup, () => {});

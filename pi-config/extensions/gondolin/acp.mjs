@@ -1,62 +1,94 @@
-// One ACP v1 turn per guest process. The client offers no host filesystem or terminal capabilities.
+// One ACP v1 agent process in the guest, kept for many turns. The client offers no host filesystem or terminal capabilities.
 import { createInterface } from "node:readline";
 
-// `onUpdate` receives the current session's raw updates. `permission` decides on one tool request.
-export async function promptAcp(vm, argv, session, metadata, prompt, signal, onUpdate, permission, revoke) {
-	signal.throwIfAborted();
+const GRACE_MS = 1500;
+const MAX_TURN_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Start an agent for one session. `resume` is the ID of an earlier session, if any.
+ * `permission` decides on one tool request. Any failed or cancelled turn ends the process.
+ */
+export function startAcp(vm, argv, { resume, metadata, permission }) {
 	const process = vm.exec(argv, { cwd: "/workspace", stdin: true, stdout: "pipe", stderr: "ignore" });
 	const lines = createInterface({ input: process.stdout, crlfDelay: Infinity });
-	const input = lines[Symbol.asyncIterator]();
+	const replies = new Map();
+	const dead = Promise.withResolvers();
 	let sequence = 0;
-	let sessionId = session.id;
 	let bytes = 0;
+	let sessionId = resume;
+	let capabilities;
+	let ready = false;
+	/** The running prompt: its `signal` and `onUpdate`. */
+	let turn;
+	let failure;
+
+	function fail(error) {
+		if (failure) return;
+		failure = error;
+		for (const { reject } of replies.values()) reject(error);
+		replies.clear();
+		lines.close();
+		process.kill("SIGKILL");
+		dead.resolve();
+	}
+	process.result.catch(fail);
+	// Always read, also between turns: a full pipe would block the agent.
+	lines.on("close", () => fail(new Error("ACP closed")));
+	lines.on("line", (line) => {
+		if (failure) return;
+		try {
+			receive(line);
+		} catch (error) {
+			fail(error);
+		}
+	});
+
 	async function send(message) {
 		if (!process.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)) await process.drain();
 	}
 	async function request(method, params) {
-		signal.throwIfAborted();
+		if (failure) throw failure;
 		const id = ++sequence;
-		await send({ id, method, params });
-		for (;;) {
-			const line = await input.next();
-			if (line.done) throw new Error(`ACP closed during ${method}`);
-			bytes += Buffer.byteLength(line.value);
-			if (bytes > 64 * 1024 * 1024) throw new Error("ACP output exceeded 64 MiB");
-			const message = JSON.parse(line.value);
-			if (message.jsonrpc !== "2.0") throw new Error("Invalid ACP response");
-			if (message.method) {
-				if (message.id !== undefined) {
-					if (message.method === "session/request_permission") {
-						const { toolCall, options } = message.params;
-						const allowed =
-							permission?.(toolCall) && prompting && message.params.sessionId === sessionId && !signal.aborted;
-						const option = options.find(({ kind }) => kind === (allowed ? "allow_once" : "reject_once"));
-						const outcome = option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" };
-						if (allowed && option) onUpdate({ ...toolCall, sessionUpdate: "tool_call_update", status: "in_progress" });
-						await send({ id: message.id, result: { outcome } });
-					} else {
-						await send({ id: message.id, error: { code: -32601, message: "Unsupported client method" } });
-					}
-				} else if (
-					method === "session/prompt" &&
-					message.method === "session/update" &&
-					message.params?.sessionId === sessionId
-				) {
-					onUpdate(message.params.update);
-				}
-				continue;
-			}
-			if (message.id !== id) throw new Error(`Unexpected ACP reply during ${method}`);
-			if (message.error) throw new Error(`${method}: ${message.error.message}`);
-			return message.result;
+		const reply = Promise.withResolvers();
+		replies.set(id, { method, ...reply });
+		send({ id, method, params }).catch(fail);
+		return reply.promise;
+	}
+	function receive(line) {
+		bytes += Buffer.byteLength(line);
+		if (bytes > MAX_TURN_BYTES) throw new Error("ACP output exceeded 64 MiB");
+		const message = JSON.parse(line);
+		if (message.jsonrpc !== "2.0") throw new Error("Invalid ACP response");
+		const { id, method, params, error, result } = message;
+		if (!method) {
+			const reply = replies.get(id);
+			if (!reply) throw new Error("Unexpected ACP reply");
+			replies.delete(id);
+			if (error) reply.reject(new Error(`${reply.method}: ${error.message}`));
+			else reply.resolve(result);
+		} else if (id !== undefined) {
+			send({ id, ...answer(method, params) }).catch(fail);
+		} else if (turn && params?.sessionId === sessionId) {
+			if (method === "session/update") turn.onUpdate(params.update);
+			if (method === "_claude/sdkMessage" && params.message?.subtype === "api_retry")
+				turn.onUpdate({ sessionUpdate: "api_retry", retry: params.message });
 		}
 	}
-	async function turn() {
+	function answer(method, params) {
+		if (method !== "session/request_permission") return { error: { code: -32601, message: "Unsupported client method" } };
+		const { toolCall, options } = params;
+		const allowed = turn && !turn.signal.aborted && params.sessionId === sessionId && permission?.(toolCall);
+		const option = options.find(({ kind }) => kind === (allowed ? "allow_once" : "reject_once"));
+		if (allowed && option) turn.onUpdate({ ...toolCall, sessionUpdate: "tool_call_update", status: "in_progress" });
+		return { result: { outcome: option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" } } };
+	}
+
+	async function open() {
 		const init = await request("initialize", { protocolVersion: 1, clientCapabilities: {} });
 		if (init?.protocolVersion !== 1) throw new Error("Expected ACP v1");
+		capabilities = init.agentCapabilities;
 		const options = { cwd: "/workspace", mcpServers: [], _meta: metadata };
-		if (sessionId) {
-			const capabilities = init.agentCapabilities;
+		if (resume) {
 			const method = capabilities?.sessionCapabilities?.resume ? "session/resume" : "session/load";
 			if (method === "session/load" && !capabilities?.loadSession)
 				throw new Error("This ACP agent cannot resume conversations");
@@ -68,38 +100,61 @@ export async function promptAcp(vm, argv, session, metadata, prompt, signal, onU
 		}
 		// The adapter otherwise starts in auto mode even with the SDK permissionMode option.
 		if (permission) await request("session/set_mode", { sessionId, modeId: "default" });
-		// An earlier failure leaves nothing to resume.
-		session.id = sessionId;
-		prompting = true;
-		const result = await request("session/prompt", { sessionId, prompt });
-		prompting = false;
-		revoke();
-		armDeadline();
-		if (result?.stopReason !== "end_turn") throw new Error(`ACP turn stopped: ${result?.stopReason}`);
-		if (init.agentCapabilities?.sessionCapabilities?.close) await request("session/close", { sessionId });
-		process.end();
+		ready = true;
 	}
-	let prompting = false;
-	let timer;
-	const deadline = Promise.withResolvers();
-	function armDeadline() {
-		timer ??= setTimeout(() => deadline.reject(new Error("ACP shutdown timed out")), 1500);
-	}
-	function cancel() {
-		armDeadline();
-		if (prompting) {
-			void send({ method: "session/cancel", params: { sessionId } }).catch(deadline.reject);
-		} else deadline.reject(signal.reason);
-	}
-	signal.addEventListener("abort", cancel, { once: true });
-	try {
-		const [, exit] = await Promise.race([Promise.all([turn(), process.result]), deadline.promise]);
-		if (!exit.ok) throw new Error(`ACP agent exited ${exit.exitCode}`);
-	} finally {
-		clearTimeout(timer);
-		signal.removeEventListener("abort", cancel);
-		lines.close();
-		process.kill("SIGKILL");
-		signal.throwIfAborted();
-	}
+
+	return {
+		get alive() {
+			return !failure;
+		},
+		/** The session that a later process can resume, once this one opened it. */
+		get sessionId() {
+			return ready ? sessionId : resume;
+		},
+		/** Run one turn. `onUpdate` receives its raw updates and API retries. */
+		async prompt(prompt, signal, onUpdate) {
+			signal.throwIfAborted();
+			const cancelled = Promise.withResolvers();
+			let timer;
+			function cancel() {
+				if (!turn) return cancelled.reject(signal.reason);
+				timer = setTimeout(() => cancelled.reject(signal.reason), GRACE_MS);
+				send({ method: "session/cancel", params: { sessionId } }).catch(cancelled.reject);
+			}
+			async function run() {
+				bytes = 0;
+				if (!ready) await open();
+				signal.throwIfAborted();
+				turn = { signal, onUpdate };
+				return request("session/prompt", { sessionId, prompt });
+			}
+			signal.addEventListener("abort", cancel, { once: true });
+			try {
+				const result = await Promise.race([run(), cancelled.promise]);
+				signal.throwIfAborted();
+				if (result?.stopReason !== "end_turn") throw new Error(`ACP turn stopped: ${result?.stopReason}`);
+			} catch (error) {
+				fail(error);
+				throw signal.aborted ? signal.reason : error;
+			} finally {
+				turn = undefined;
+				clearTimeout(timer);
+				signal.removeEventListener("abort", cancel);
+			}
+		},
+		/** End the process after it stored the session. Never rejects. */
+		async stop() {
+			const timer = setTimeout(() => fail(new Error("ACP shutdown timed out")), GRACE_MS);
+			try {
+				if (ready && capabilities?.sessionCapabilities?.close) await request("session/close", { sessionId });
+				process.end();
+				await Promise.race([process.result, dead.promise]);
+			} catch {
+				// It already ended.
+			} finally {
+				clearTimeout(timer);
+				fail(new Error("ACP agent stopped"));
+			}
+		},
+	};
 }

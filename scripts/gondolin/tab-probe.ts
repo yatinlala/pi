@@ -31,7 +31,7 @@ export default function probe(pi: ExtensionAPI) {
 				],
 			});
 			return {
-				...createClaudeBridge(() => async (prompt, _model, signal, onUpdate) => {
+				...createClaudeBridge(() => ({ close: async () => {}, prompt: async (prompt, _model, signal, onUpdate) => {
 					const response = await fetch(`${url}/acp`, { method: "POST", body: JSON.stringify(prompt), signal });
 					let rest = "";
 					const decoder = new TextDecoder();
@@ -40,7 +40,7 @@ export default function probe(pi: ExtensionAPI) {
 						rest = lines.pop()!;
 						for (const line of lines) onUpdate(JSON.parse(line));
 					}
-				}),
+				} })),
 				model: modelRuntime.getModel("claude-code", "opus")!,
 				modelRuntime,
 				guest: (child) => {
