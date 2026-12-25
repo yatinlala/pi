@@ -81,8 +81,8 @@ export function createClaudeRunner() {
 			}
 			const reusable = (model, append) =>
 				live?.conversation === conversation && live.agent.alive && live.model === model && live.append === append;
-			/** `append` adds to Claude Code's own system prompt. It and the model are fixed for a process. */
-			async function prompt(vm, token, blocks, signal, onUpdate, /** @type {{ model?: string, append?: string }} */ { model = "opus", append } = {}) {
+			/** `append` adds to Claude Code's own system prompt. It and the model are fixed for a process, `effort` is not. */
+			async function prompt(vm, token, blocks, signal, onUpdate, /** @type {{ model?: string, append?: string, effort?: string }} */ { model = "opus", append, effort } = {}) {
 				if (!token || !blocks.length) throw new Error("Claude requires a token and a prompt");
 				if (active) throw new Error("Claude is already running in another conversation.");
 				signal.throwIfAborted();
@@ -95,7 +95,7 @@ export function createClaudeRunner() {
 					}
 					const { agent } = live;
 					try {
-						await agent.prompt(blocks, signal, onUpdate);
+						await agent.prompt(blocks, signal, onUpdate, { effort });
 					} finally {
 						sessionId = agent.sessionId;
 					}

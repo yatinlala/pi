@@ -55,8 +55,8 @@ be upgraded, and Pi subagents are always read-only.
 
 The installed `~/.local/bin/agy` works like Claude Code, with your Google subscription: as a
 subagent, with `write: true` for implementation, in a tab with `/tab agy`, and as the main model
-(`antigravity` in the model selector). Unlike Claude, it follows Pi's thinking level, from low to xhigh, and
-several conversations can run at once. Subagents and tabs use Gemini Helium. The models are listed in
+(`antigravity` in the model selector). It follows Pi's thinking level, from low to xhigh.
+Unlike with Claude, several conversations can run at once. Subagents and tabs use Gemini Helium. The models are listed in
 `agyModels` in `agy.ts`; `agy models` shows what your subscription has. With an Antigravity main model, `usage.ts` shows
 the 5-hour and weekly usage in the footer. It asks `agy usage` on the host after each turn.
 
@@ -86,6 +86,9 @@ the guest with its own tools and Pi displays the calls. It gets `APPEND_SYSTEM.m
 and the project's `AGENTS.md`. Pi's tools, such as `host_bash`, `web_search` and
 `subagent`, and Pi's skills are not available to it. It stays in the guest with
 `/vm off`.
+
+Claude follows Pi's thinking level, from low to max. Each Claude and Antigravity model starts at its
+level in `modelThinkingLevels` (`settings.json`), also in tabs and as a subagent.
 
 Claude keeps its own history. After a switch from another model it gets the turns
 that it missed. After `/tree`, `/compact`, a VM reset or a restart it starts from

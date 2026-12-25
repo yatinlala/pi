@@ -20,7 +20,8 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 	let capabilities;
 	let ready = false;
 	let opening;
-	let currentModel;
+	/** The options that this process has, by ID. */
+	const configured = new Map();
 	/** The running prompt: its `signal` and `onUpdate`. */
 	let turn;
 	let failure;
@@ -107,6 +108,17 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 		ready = true;
 	}
 
+	/** Set the session's options that differ. A new model can reset the options after it, so set those again. */
+	async function configure(config) {
+		let changed = false;
+		for (const [configId, value] of Object.entries(config)) {
+			if (value === undefined || (!changed && configured.get(configId) === value)) continue;
+			changed = true;
+			await request("session/set_config_option", { sessionId, configId, value });
+			configured.set(configId, value);
+		}
+	}
+
 	return {
 		get alive() {
 			return !failure;
@@ -119,8 +131,8 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 		warm() {
 			open().catch(fail);
 		},
-		/** Run one turn. `onUpdate` receives its raw updates and API retries. `model` changes the session's model. */
-		async prompt(prompt, signal, onUpdate, model = currentModel) {
+		/** Run one turn. `onUpdate` receives its raw updates and API retries. `config` has values for the agent's own options, such as its model. */
+		async prompt(prompt, signal, onUpdate, config = {}) {
 			signal.throwIfAborted();
 			const cancelled = Promise.withResolvers();
 			let timer;
@@ -133,8 +145,7 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 			async function run() {
 				bytes = 0;
 				await open();
-				if (model !== currentModel) await request("session/set_model", { sessionId, modelId: model });
-				currentModel = model;
+				await configure(config);
 				signal.throwIfAborted();
 				turn = { signal, onUpdate };
 				return request("session/prompt", { sessionId, prompt });

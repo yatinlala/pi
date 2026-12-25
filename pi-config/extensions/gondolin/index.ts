@@ -375,10 +375,10 @@ export default function (pi: ExtensionAPI) {
 				async warm(model) {
 					await warm(await ensureVm(), { model, append: append?.() });
 				},
-				async prompt(blocks, model, signal, onUpdate) {
+				async prompt(blocks, model, signal, onUpdate, thinking) {
 					// The bearer must not outlive an abandoned turn.
 					const limit = AbortSignal.any([signal, AbortSignal.timeout(3_600_000)]);
-					await prompt(await ensureVm(), readClaudeToken(), blocks, limit, onUpdate, { model, append: append?.() });
+					await prompt(await ensureVm(), readClaudeToken(), blocks, limit, onUpdate, { model, append: append?.(), effort: thinking });
 				},
 			};
 		};
@@ -424,7 +424,8 @@ export default function (pi: ExtensionAPI) {
 		registerMain("claude-code", "Claude", (append, summary) => openClaude(summary ? "delegated" : "interactive", append)(), ["opus", "sonnet", "haiku"].map((id) => ({
 			id,
 			name: `Claude ${id[0].toUpperCase()}${id.slice(1)}`,
-			reasoning: false,
+			reasoning: true,
+			thinkingLevelMap: { off: null, minimal: null, xhigh: "xhigh", max: "max" },
 			contextWindow: id === "haiku" ? 200_000 : 1_000_000,
 		})));
 	}

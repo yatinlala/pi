@@ -76,7 +76,8 @@ export function registerSubagents(
 		const target = `${names[agent]} (${agent === "pi" ? ctx.model?.id : "subscription"})`;
 		const setup = await start[agent](ctx, mode);
 		const id = `a${++sequence}`;
-		const runtime = await createRuntime(ctx.cwd, ctx.thinkingLevel, setup, (child) => {
+		// Claude and Antigravity start at their own default level, from the modelThinkingLevels setting.
+		const runtime = await createRuntime(ctx.cwd, agent === "pi" ? ctx.thinkingLevel : undefined, setup, (child) => {
 			registerTabCommands(child, () => ctx, id);
 			child.on("agent_start", () => tabs.update());
 			child.on("agent_settled", () => tabs.update(id, true));
@@ -280,7 +281,7 @@ export function registerSubagents(
 /** Create a Pi session that has only the tools, model stream and editor extensions it needs. */
 export async function createRuntime(
 	cwd: string,
-	thinkingLevel: ExtensionContext["thinkingLevel"],
+	thinkingLevel: ExtensionContext["thinkingLevel"] | undefined,
 	setup: Setup,
 	register: ExtensionFactory,
 ): Promise<AgentSessionRuntime> {

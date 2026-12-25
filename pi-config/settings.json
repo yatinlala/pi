@@ -3,6 +3,13 @@
   "defaultProvider": "claude-code",
   "defaultModel": "opus",
   "defaultThinkingLevel": "low",
+  "modelThinkingLevels": {
+    "claude-code/opus": "medium",
+    "claude-code/sonnet": "medium",
+    "claude-code/haiku": "medium",
+    "antigravity/gemini-helium": "high",
+    "antigravity/gemini-4-hydrogen": "high"
+  },
   "enableInstallTelemetry": false,
   "theme": "gruvbox",
   "enabledModels": [

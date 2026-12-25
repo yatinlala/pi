@@ -58,11 +58,11 @@ const model = { id: "gemini-4-hydrogen", provider: "antigravity", api: "antigrav
 const messages = [];
 let clock = 0;
 /** Send a message and run the displayed tool calls, as Pi does. */
-async function ask(bridge, text, signal = AbortSignal.timeout(25_000), reasoning = "low") {
+async function ask(bridge, text, signal = AbortSignal.timeout(25_000), reasoning = "low", use = model) {
 	messages.push({ role: "user", content: text, timestamp: ++clock });
 	const cards = [];
 	for (;;) {
-		const answer = await bridge.stream(model, { messages }, { signal, reasoning }).result();
+		const answer = await bridge.stream(use, { messages }, { signal, reasoning }).result();
 		messages.push(answer);
 		if (answer.stopReason !== "toolUse") return { answer, cards };
 		for (const call of answer.content.filter(({ type }) => type === "toolCall")) {
@@ -151,6 +151,9 @@ try {
 	await ask(writer, "Think", undefined, "high");
 	assert.match(low, /hydrogen/);
 	assert.notEqual(requested, low, "the thinking level must reach the model");
+	steps = ["OTHER_MODEL"];
+	await ask(writer, "Switch", undefined, "high", { ...model, id: "gemini-4-carbon" });
+	assert.match(requested, /carbon.*HIGH/, "another model must keep the level");
 	rules = "NEW_RULES";
 	steps = ["RESTARTED"];
 	const restarted = await ask(writer, "Again");

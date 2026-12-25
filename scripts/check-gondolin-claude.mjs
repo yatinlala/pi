@@ -20,6 +20,7 @@ let placeholder;
 let sawHistory = false;
 let turn = 0;
 let requestedWrite = false;
+let effort;
 const assets = resolve(process.argv[2] ?? "pi-config/build/claude");
 const workspace = await mkdtemp(join(tmpdir(), "claude-smoke-"));
 process.env.PI_CODING_AGENT_DIR = join(workspace, "pi");
@@ -52,6 +53,7 @@ try {
 				assert.equal(request.headers.has("x-api-key"), false);
 				const body = await request.json();
 				if (body.tools?.length) {
+					effort = body.output_config?.effort;
 					assert.match(body.model, turn === 4 ? /^claude-sonnet-/ : /^claude-opus-/);
 					assert.match(JSON.stringify(body.system), /APPENDED_RULES/);
 					console.log(`Claude turn ${turn}: ${body.model}`);
@@ -79,12 +81,15 @@ try {
 		const delegated = await open(vm, "delegated");
 		turn = 1;
 		assert.equal(await ask(delegated, "First question"), "FIRST_MARKER");
+		assert.equal(effort, "medium");
+		delegated.session.setThinkingLevel("high");
 		const first = placeholder;
 		assert.ok(first);
 		turn = 2;
 		assert.equal(await ask(delegated, "Follow up"), "SECOND_OK");
 		assert.ok(sawHistory);
 		assert.equal(placeholder, first);
+		assert.equal(effort, "high", "a new level applies without a new process");
 		const replay = new Request("https://api.anthropic.com/v1/messages", {
 			method: "POST",
 			headers: { authorization: placeholder },
@@ -120,7 +125,7 @@ try {
 /** The same Pi session that a tab shows. */
 async function open(vm, mode) {
 	const modelRuntime = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false });
-	const model = { id: "opus", name: "Opus", reasoning: false, input: ["text"], contextWindow: 1e6, maxTokens: 1000 };
+	const model = { id: "opus", name: "Opus", reasoning: true, thinkingLevelMap: { off: null, max: "max" }, input: ["text"], contextWindow: 1e6, maxTokens: 1000 };
 	modelRuntime.registerProvider("claude-code", {
 		baseUrl: "https://claude.invalid",
 		apiKey: "unused",
@@ -129,16 +134,17 @@ async function open(vm, mode) {
 	});
 	const bridge = createClaudeBridge(() => {
 		const { prompt: run, close } = runner.conversation(mode);
-		const prompt = (prompt, _model, signal, onUpdate) =>
+		const prompt = (prompt, _model, signal, onUpdate, effort) =>
 			run(vm, token, prompt, AbortSignal.any([signal, AbortSignal.timeout(45_000)]), onUpdate, {
 				// A main session can change Claude's model between turns.
 				model: turn === 4 ? "sonnet" : "opus",
 				append: "APPENDED_RULES",
+				effort,
 			});
 		return { prompt, close };
 	});
 	const setup = { ...bridge, model: modelRuntime.getModel("claude-code", "opus"), modelRuntime };
-	return createRuntime(workspace, "off", setup, () => {});
+	return createRuntime(workspace, "medium", setup, () => {});
 }
 
 async function ask({ session }, text) {

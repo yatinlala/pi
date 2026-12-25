@@ -92,7 +92,7 @@ export function openAgy(ensureVm: () => Promise<VM>, { readOnly = false, instruc
 		return live.agent;
 	}
 	return {
-		async prompt(blocks, model, signal, onUpdate, thinking = "high") {
+		async prompt(blocks, model, signal, onUpdate, thinking) {
 			// agy sends a failed model request as a warning in an answer, and then ends the turn normally.
 			let warning: AgyUpdate | undefined;
 			try {
@@ -104,7 +104,7 @@ export function openAgy(ensureVm: () => Promise<VM>, { readOnly = false, instruc
 					}
 					if (textOf(update)?.startsWith("\n⚠ ")) warning = update;
 					else onUpdate(describe(update));
-				}, `${model}-${thinking}`);
+				}, { model, thought_level: thinking });
 			} catch (error) {
 				if (signal.aborted || !(error instanceof Error) || !/authentication required|not signed in/i.test(error.message)) throw error;
 				throw new Error(`${error.message}\n${signIn}`);
