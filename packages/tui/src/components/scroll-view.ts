@@ -212,11 +212,12 @@ export class ScrollView extends Container {
 		const maxScrollTop = Math.max(0, this.contentHeight - this.currentViewportHeight);
 		const start = this.pixelPosition(rowHeight);
 		const next = Math.max(0, Math.min(maxScrollTop * rowHeight, position));
-		if (next === start) return;
+		const followingEnd = this.followEnd && next === maxScrollTop * rowHeight;
+		if (next === start && followingEnd === this.followingEnd) return;
 		this.resizeAnchor = undefined;
 		this.currentScrollTop = next > start ? Math.ceil(next / rowHeight) : Math.floor(next / rowHeight);
 		this.currentRowOffset = this.currentScrollTop * rowHeight - next;
-		this.followingEnd = this.followEnd && next === maxScrollTop * rowHeight;
+		this.followingEnd = followingEnd;
 		this.followSuppressedAtEnd = false;
 		this.markScrollbarActivity();
 		this.requestRenderCallback?.();

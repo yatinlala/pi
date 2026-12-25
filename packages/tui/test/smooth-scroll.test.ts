@@ -34,6 +34,7 @@ class SmoothTerminal extends VirtualTerminal implements Terminal {
 	/** Pixels from the top of the screen to the thumb image. */
 	thumbTop: number | undefined;
 	written = "";
+	cellHeight = CELL_HEIGHT;
 
 	constructor(rows: number, supported = true) {
 		super(COLUMNS, rows);
@@ -54,7 +55,7 @@ class SmoothTerminal extends VirtualTerminal implements Terminal {
 				if (match[3] !== undefined) this.grid[row] = pad(stripTerminalSequences(match[3]));
 			} else if (match[4] === "$p") this.reply(`\x1b[?5523;${this.supported ? 2 : 0}$y`);
 			else if (match[4]) this.kittyMouse = match[4] === "h";
-			else if (match[5] === "16t") this.reply(`\x1b[6;${CELL_HEIGHT};10t`);
+			else if (match[5] === "16t") this.reply(`\x1b[6;${this.cellHeight};10t`);
 			else if (match[6] !== undefined) this.graphics(match[6], match[7] ?? "", row);
 			else this.grid.fill(" ".repeat(COLUMNS));
 		}
@@ -97,7 +98,8 @@ class SmoothTerminal extends VirtualTerminal implements Terminal {
 				this.reply(`\x1b]2254;${body}\x1b\\`);
 				return;
 			case "d":
-				assert.strictEqual(number("P") % CELL_HEIGHT, 0, "a region starts on a row");
+				// A frame sent before pi knows of a new cell size defines a region the terminal rejects.
+				if (number("P") % this.cellHeight !== 0) return;
 				assert.ok(number("y") - 1 + number("h") <= this.rows && number("x") - 1 + number("w") <= COLUMNS);
 				this.region = {
 					x: number("x") - 1,
@@ -105,7 +107,7 @@ class SmoothTerminal extends VirtualTerminal implements Terminal {
 					width: number("w"),
 					height: number("h"),
 					position: number("P"),
-					row: number("P") / CELL_HEIGHT,
+					row: number("P") / this.cellHeight,
 					before: "",
 					after: "",
 				};
@@ -115,10 +117,11 @@ class SmoothTerminal extends VirtualTerminal implements Terminal {
 				return;
 			case "s": {
 				const region = this.region;
-				assert.ok(region, "only defined regions are scrolled");
+				assert.ok(region || this.cellHeight !== CELL_HEIGHT, "only defined regions are scrolled");
+				if (!region) return;
 				const position = number("P");
 				if (position === region.position) return;
-				const exact = position / CELL_HEIGHT;
+				const exact = position / this.cellHeight;
 				const row = position > region.position ? Math.ceil(exact) : Math.floor(exact);
 				this.moveRows(region, row - region.row);
 				region.row = row;
@@ -157,10 +160,11 @@ class SmoothTerminal extends VirtualTerminal implements Terminal {
 	/** The rows drawn in the region from top to bottom with their pixel offset, the partly visible one included. */
 	displayed(): Array<{ y: number; text: string }> {
 		assert.ok(this.region, "a region is defined");
-		const offset = this.region.row * CELL_HEIGHT - this.region.position;
-		const rows = this.cells(this.region).map((text, index) => ({ y: index * CELL_HEIGHT + offset, text }));
-		if (offset > 0) rows.unshift({ y: offset - CELL_HEIGHT, text: this.region.before });
-		if (offset < 0) rows.push({ y: this.region.height * CELL_HEIGHT + offset, text: this.region.after });
+		const { cellHeight } = this;
+		const offset = this.region.row * cellHeight - this.region.position;
+		const rows = this.cells(this.region).map((text, index) => ({ y: index * cellHeight + offset, text }));
+		if (offset > 0) rows.unshift({ y: offset - cellHeight, text: this.region.before });
+		if (offset < 0) rows.push({ y: this.region.height * cellHeight + offset, text: this.region.after });
 		return rows.map(({ y, text }) => ({ y, text: text.trimEnd() }));
 	}
 }
@@ -217,9 +221,10 @@ async function setup(
 	/** Every displayed row is the content row that belongs at its pixel position. */
 	const assertDisplay = (content = lines) => {
 		const position = terminal.region!.position;
-		assert.strictEqual(position, view.scrollTop * CELL_HEIGHT - view.rowOffset);
+		const { cellHeight } = terminal;
+		assert.strictEqual(position, view.scrollTop * cellHeight - view.rowOffset);
 		for (const { y, text: shown } of terminal.displayed()) {
-			assert.strictEqual(shown, content[(position + y) / CELL_HEIGHT], `at pixel ${position + y}`);
+			assert.strictEqual(shown, content[(position + y) / cellHeight], `at pixel ${position + y}`);
 		}
 	};
 	return { terminal, tui, view, text, lines, send, settle, assertDisplay };
@@ -332,6 +337,24 @@ describe("smooth scrolling", () => {
 		terminal.resize(COLUMNS, 10);
 		await settle();
 		assertDisplay();
+		tui.stop();
+	});
+
+	it("draws every row where it belongs after the font size changed between two rows", async () => {
+		const { terminal, tui, send, settle, assertDisplay } = await setup();
+		await send(scroll(-605));
+		terminal.cellHeight = 10;
+		terminal.resize(COLUMNS, 16);
+		await settle();
+		assertDisplay();
+		tui.stop();
+	});
+
+	it("follows new output again when scrolling down at an end reached without following it", async () => {
+		const { tui, view, send } = await setup();
+		view.scrollTo(54, { disableFollow: true });
+		await send(scroll(5));
+		assert.strictEqual(tui.isFollowingOutput, true);
 		tui.stop();
 	});
 

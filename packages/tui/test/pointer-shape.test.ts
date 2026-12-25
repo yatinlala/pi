@@ -114,7 +114,7 @@ describe("pointer shapes", () => {
 		at(5, 0);
 		await wait(50);
 		assert.strictEqual(shown(), -1);
-		await wait(450);
+		await wait(1000);
 		assert.strictEqual(shown(), 1);
 		at(6, 0);
 		await wait(30);
@@ -126,15 +126,26 @@ describe("pointer shapes", () => {
 
 		at(5, 0);
 		at(1, 0);
-		await wait(500);
+		await wait(1050);
 		assert.strictEqual(shown(), -1, "passing over a link shows nothing");
 
 		at(5, 0);
-		await wait(500);
+		await wait(1050);
 		assert.strictEqual(shown(), 1);
 		at(5, 0, 65);
 		await wait(30);
 		assert.strictEqual(shown(), -1);
+		tui.stop();
+	});
+
+	it("notices the pointer coming back to the cell where it left the window", async () => {
+		const { terminal, tui } = await setup([`see ${hyperlink("docs", URL)} here`, "second"]);
+		terminal.sendInput("\x1b[>3:1;6;1;55;10;0;1;0:0M");
+		terminal.sendInput("\x1b[>6:1;1;1;0;0;0;1;0:0M");
+		terminal.sendInput("\x1b[>3:1;6;1;55;10;0;1;0:0M");
+		await new Promise((resolve) => setTimeout(resolve, 1050));
+		await terminal.waitForRender();
+		assert.ok(terminal.getViewport()[1]!.includes(URL));
 		tui.stop();
 	});
 

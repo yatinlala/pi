@@ -13,7 +13,6 @@ import {
 	ENABLE_KITTY_MOUSE,
 	KITTY_MOUSE_QUERY,
 	type KittyMouseEvent,
-	type KittyPointerEvent,
 	type KittyScrollEvent,
 	parseKittyMouseEvent,
 	parseKittyMouseModeReport,
@@ -163,7 +162,7 @@ interface WheelEvent {
 interface SmoothScrollSupport {
 	regions: boolean;
 	mouse: boolean;
-	/** Cell size in pixels; unknown after a resize until the terminal reports it again. */
+	/** Cell size in pixels, asked for again after a resize. */
 	cellHeight: number | undefined;
 	cellWidth: number | undefined;
 }
@@ -316,7 +315,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private wheelDispatchCarry = 0;
 	/** The cell whose component handled the last wheel event, so scrolling there does not move the transcript. */
 	private wheelHandledAt?: { x: number; y: number };
-	private lastPointerEvent?: KittyPointerEvent;
 	/** Whether the terminal reports motion without a held button; otherwise the pointer's position is unknown. */
 	private tracksHover = false;
 	private pointerPosition?: { x: number; y: number };
@@ -516,7 +514,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.wheelCarry = 0;
 		this.wheelDispatchCarry = 0;
 		this.wheelHandledAt = undefined;
-		this.lastPointerEvent = undefined;
 		return output;
 	}
 
@@ -524,10 +521,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private handleSmoothScrollReply(data: string): boolean {
 		const cellSize = /^\x1b\[6;(\d+);(\d+)t$/.exec(data);
 		if (cellSize) {
-			const cellHeight = Number.parseInt(cellSize[1]!, 10);
-			const cellWidth = Number.parseInt(cellSize[2]!, 10);
-			this.smoothScrollSupport.cellHeight = cellHeight > 0 ? cellHeight : undefined;
-			this.smoothScrollSupport.cellWidth = cellWidth > 0 ? cellWidth : undefined;
+			const cellHeight = Number.parseInt(cellSize[1]!, 10) || undefined;
+			// The offset between two rows is in pixels of the old size.
+			if (cellHeight !== this.smoothScrollSupport.cellHeight) this.getPrimaryScrollView().clearRowOffset();
+			this.smoothScrollSupport.cellHeight = cellHeight;
+			this.smoothScrollSupport.cellWidth = Number.parseInt(cellSize[2]!, 10) || undefined;
 			if (this.smoothScrollReady) this.requestViewRender();
 			return false;
 		}
@@ -1087,11 +1085,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private updatePointer(): void {
 		const position = this.pointerPosition;
 		if (!this.tracksHover || !position || this.stopped) return;
-		const link =
-			this.scrollbarDrag || this.selectionPressActive
-				? undefined
-				: getOsc8LinkAtColumn(this.previousScreen[position.y] ?? "", position.x);
-		const shape = link ? "pointer" : this.getPointerShape(position.x, position.y);
+		// An image row can hold megabytes of image data and no text.
+		const row = this.previousScreen[position.y] ?? "";
+		const line = isImageLine(row) ? "" : row;
+		const link = this.scrollbarDrag || this.selectionPressActive ? undefined : getOsc8LinkAtColumn(line, position.x);
+		const shape = link ? "pointer" : this.getPointerShape(position.x, position.y, line);
 		if (shape !== this.pointerShape) {
 			this.pointerShape = shape;
 			this.terminal.write(formatPointerShape(shape));
@@ -1108,7 +1106,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.linkTooltipTimer.unref();
 	}
 
-	private getPointerShape(x: number, y: number): TuiPointerShape {
+	private getPointerShape(x: number, y: number, line: string): TuiPointerShape {
 		if (this.scrollbarDrag) return "grabbing";
 		if (this.selectionPressActive) return "text";
 		const scrollbar = this.getScrollbarTargetAt(x, y);
@@ -1128,8 +1126,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		) {
 			return "pointer";
 		}
-		const line = this.previousScreen[y] ?? "";
-		return !isImageLine(line) && isOverText(line, x) ? "text" : "default";
+		return isOverText(line, x) ? "text" : "default";
 	}
 
 	private hideLinkTooltip(): void {
@@ -1281,8 +1278,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			case "press":
 			case "release":
 			case "motion": {
-				const last = this.lastPointerEvent;
-				this.lastPointerEvent = event;
+				const last = this.pointerPosition;
 				// Motion is reported per pixel here, while a click may move within its cell.
 				const sameCell = last?.x === event.x && last.y === event.y;
 				if (event.kind === "motion" && sameCell && this.scrollbarDrag?.unit !== "pixel") return;
@@ -2211,13 +2207,13 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		screen = this.applySelection(screen, nextLayout);
 		const unflashedScreen = screen;
 		screen = this.compositeFlashes(screen, width, height);
-		const flashing = screen !== unflashedScreen;
-		const smoothScrollTarget = flashing ? undefined : this.getSmoothScrollTarget(nextLayout, screen);
+		const flashedScreen = screen;
+		const smoothScrollTarget =
+			flashedScreen === unflashedScreen ? this.getSmoothScrollTarget(nextLayout, screen) : undefined;
 		// Decides whether the thumb is on a row or between two, so it comes before the thumb.
 		if (!smoothScrollTarget) nextLayout.primaryScrollView?.clearRowOffset();
 		const primaryBox = nextLayout.primaryScrollView && getScrollViewBox(nextLayout, nextLayout.primaryScrollView);
 		const scrollbar = primaryBox && getScrollbarGeometry(primaryBox);
-		const flashedScreen = screen;
 		const thumbPlacement =
 			scrollbar &&
 			this.getScrollThumbPlacement(
@@ -2238,16 +2234,16 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 		const fullRedraw =
 			this.previousScreen.length === 0 || this.previousScreenWidth !== width || this.previousScreenHeight !== height;
-		let removedRegion = "";
+		let regionOutput = "";
 		if (fullRedraw && this.smoothScrollReady) {
 			// The terminal drops its regions on a resize, and a new font size changes the cell size.
-			removedRegion = this.smoothScrollRegion.remove();
-			if (this.previousScreenWidth > 0) this.smoothScrollSupport.cellHeight = undefined;
+			regionOutput = this.smoothScrollRegion.remove();
 			this.terminal.write(CELL_SIZE_QUERY);
 		}
-		let smoothUpdate = { output: "", dirtyStart: 0, dirtyEnd: 0 };
-		if (smoothScrollTarget) smoothUpdate = this.smoothScrollRegion.update(smoothScrollTarget);
-		else smoothUpdate.output = this.smoothScrollRegion.remove();
+		const smoothUpdate = smoothScrollTarget
+			? this.smoothScrollRegion.update(smoothScrollTarget)
+			: { output: this.smoothScrollRegion.remove(), dirtyStart: 0, dirtyEnd: 0 };
+		regionOutput += smoothUpdate.output;
 		const changedRows = screen.map(
 			(line, row) =>
 				line !== this.previousScreen[row] || (row >= smoothUpdate.dirtyStart && row < smoothUpdate.dirtyEnd),
@@ -2291,7 +2287,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		buffer += preparedKittyScreen.evictedImageDeletion;
 		// Before the rows: scrolling moves the cells they are written to.
-		buffer += removedRegion + smoothUpdate.output;
+		buffer += regionOutput;
 
 		// Some terminals store Kitty images in the cells they cover (WezTerm, xterm.js's image addon in Orca),
 		// so clearing or writing a covered row erases that part of the image. Draw placements after every clear
