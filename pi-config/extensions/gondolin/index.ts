@@ -27,9 +27,9 @@ import {
 	type EditOperations,
 	type FindOperations,
 	getPackageDir,
+	type GrepToolInput,
 	type LsOperations,
 	type ReadOperations,
-	type ToolsOptions,
 	truncateHead,
 	type WriteOperations,
 } from "@earendil-works/pi-coding-agent";
@@ -304,7 +304,12 @@ export default function (pi: ExtensionAPI) {
 		bash: { operations: createGondolinBashOps(guest, localCwd) },
 		ls: { operations: createGondolinLsOps(guest, localCwd) },
 		find: { operations: createGondolinFindOps(guest, localCwd) },
-		grep: { operations: guestGrep(guest, (file) => toGuestPath(localCwd, file)) },
+	});
+	/** Pi's grep operations cannot run ripgrep elsewhere, so this replaces the execution. */
+	const guestGrepTool = (guest: VM) => ({
+		...createGrepTool(GUEST_WORKSPACE),
+		execute: (_id: string, params: GrepToolInput, signal?: AbortSignal) =>
+			guestGrep(guest, toGuestPath(localCwd, params.path ?? "."), params, signal),
 	});
 
 	// Child sessions stay in this guest even with the parent's /vm off switch.
@@ -320,7 +325,7 @@ export default function (pi: ExtensionAPI) {
 				model: ctx.model!,
 				modelRuntime: ctx.modelRegistry.runtime,
 				stream: (model, context, options) => ctx.modelRegistry.streamSimple(model, context, options),
-				tools: createReadOnlyTools(GUEST_WORKSPACE, guestOptions(guest)),
+				tools: createReadOnlyTools(GUEST_WORKSPACE, guestOptions(guest)).map((tool) => (tool.name === "grep" ? guestGrepTool(guest) : tool)),
 				guest: guestSession(guest),
 			};
 		},
@@ -550,26 +555,22 @@ except DDGSException as error:
 	});
 
 	/** Register a standard tool that runs in the guest, or on the host after /vm off. */
-	function route<K extends keyof ReturnType<typeof guestOptions>, T extends TSchema, D>(
-		name: K,
-		create: (cwd: string, options?: ToolsOptions[K]) => AgentTool<T, D>,
-	) {
-		const local = create(localCwd);
+	function route<T extends TSchema, D>(local: AgentTool<T, D>, inGuest: (guest: VM) => AgentTool<T, D>) {
 		pi.registerTool({
 			...local,
 			async execute(id, params, signal, onUpdate, ctx) {
-				const tool = sandboxEnabled ? create(GUEST_WORKSPACE, guestOptions(await ensureVm(ctx))[name]) : local;
+				const tool = sandboxEnabled ? inGuest(await ensureVm(ctx)) : local;
 				return tool.execute(id, params as Parameters<typeof tool.execute>[1], signal, onUpdate);
 			},
 		});
 	}
-	route("read", createReadTool);
-	route("write", createWriteTool);
-	route("edit", createEditTool);
-	route("bash", createBashTool);
-	route("ls", createLsTool);
-	route("find", createFindTool);
-	route("grep", createGrepTool);
+	route(createReadTool(localCwd), (guest) => createReadTool(GUEST_WORKSPACE, guestOptions(guest).read));
+	route(createWriteTool(localCwd), (guest) => createWriteTool(GUEST_WORKSPACE, guestOptions(guest).write));
+	route(createEditTool(localCwd), (guest) => createEditTool(GUEST_WORKSPACE, guestOptions(guest).edit));
+	route(createBashTool(localCwd), (guest) => createBashTool(GUEST_WORKSPACE, guestOptions(guest).bash));
+	route(createLsTool(localCwd), (guest) => createLsTool(GUEST_WORKSPACE, guestOptions(guest).ls));
+	route(createFindTool(localCwd), (guest) => createFindTool(GUEST_WORKSPACE, guestOptions(guest).find));
+	route(createGrepTool(localCwd), guestGrepTool);
 
 	pi.on("user_bash", async (_event, ctx) => {
 		if (!sandboxEnabled) return;
