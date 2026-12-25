@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createClaudeRunner } from "../pi-config/extensions/gondolin/claude.mjs";
+import { createIdlePool } from "../pi-config/extensions/gondolin/idle.mjs";
 
 const prompt = [{ type: "text", text: "task" }];
 const endpoint = "https://api.anthropic.com/v1/messages";
@@ -70,8 +71,9 @@ test("only an active delegation can authorize an HTTPS Messages POST", async () 
 			return { stdout, write: () => true, kill: () => stdout.end(), result: new Promise(() => {}) };
 		},
 	};
-	const pending = runner.conversation().prompt(vm, token, prompt, controller.signal);
-	await assert.rejects(runner.conversation().prompt(vm, token, prompt, controller.signal), /already running/);
+	const conversation = runner.conversation();
+	const pending = conversation.prompt(vm, token, prompt, controller.signal);
+	await assert.rejects(conversation.prompt(vm, token, prompt, controller.signal), /already running/);
 	await setImmediate();
 	for (const url of [endpoint, `${endpoint}?beta=true`]) {
 		const result = runner.onRequest(request(bearer, url));
@@ -93,7 +95,7 @@ test("only an active delegation can authorize an HTTPS Messages POST", async () 
 	assert.equal(runner.onRequest(request(bearer)).status, 403);
 	await assert.rejects(pending, { name: "AbortError" });
 	const stale = bearer;
-	const next = runner.conversation().prompt(vm, token, prompt, new AbortController().signal);
+	const next = conversation.prompt(vm, token, prompt, new AbortController().signal);
 	await setImmediate();
 	assert.notEqual(stale, bearer);
 	assert.equal(runner.onRequest(request(stale)), undefined);
@@ -159,15 +161,66 @@ test("a conversation keeps its process, and its bearer works only during turns",
 	processes[2].crash();
 	await setImmediate();
 	await ask(first, { model: "sonnet", append: "rules" });
-	// Only the conversation that ran last keeps a process.
+	// Another conversation has its own process and stops no other.
 	await ask(runner.conversation());
-	assert.equal(processes[3].methods.at(-1), "session/close");
-	await ask(first);
-	assert.deepEqual(processes.map(({ resumed }) => resumed), [undefined, "s1", "s1", "s1", undefined, "s1"]);
-	assert.equal(new Set(processes.map(({ bearer }) => bearer)).size, 6);
+	assert.equal(processes[3].methods.at(-1), "session/prompt");
+	await ask(first, { model: "sonnet", append: "rules" });
+	assert.deepEqual(processes.map(({ resumed }) => resumed), [undefined, "s1", "s1", "s1", undefined]);
+	assert.equal(new Set(processes.map(({ bearer }) => bearer)).size, 5);
 	await first.close();
-	assert.equal(processes[5].methods.at(-1), "session/close");
-	assert.equal(runner.onRequest(request(processes[5].bearer)), undefined);
+	assert.equal(processes[3].methods.at(-1), "session/close");
+	assert.equal(processes[4].methods.at(-1), "session/prompt");
+	assert.equal(runner.onRequest(request(processes[3].bearer)), undefined);
+});
+
+test("conversations run at the same time, and only the longest idle process is stopped", async () => {
+	const runner = createClaudeRunner(createIdlePool(1));
+	const processes = [];
+	const vm = {
+		exec(args) {
+			const stdout = new PassThrough();
+			const bearer = `Bearer ${args.find((arg) => arg.startsWith("CLAUDE_CODE_OAUTH_TOKEN=")).split("=")[1]}`;
+			const process = { bearer, methods: [] };
+			const reply = (id, result) => stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
+			process.finish = () => reply(process.promptId, { stopReason: "end_turn" });
+			processes.push(process);
+			return {
+				stdout,
+				result: new Promise(() => {}),
+				kill: () => stdout.end(),
+				end: () => stdout.end(),
+				write(line) {
+					const { method, id } = JSON.parse(line);
+					process.methods.push(method);
+					if (method === "initialize") reply(id, { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } });
+					else if (method === "session/prompt") process.promptId = id;
+					else reply(id, { sessionId: "s" });
+					return true;
+				},
+			};
+		},
+	};
+	const ask = (conversation, key) => conversation.prompt(vm, key, prompt, new AbortController().signal, () => {});
+	const [first, second] = [runner.conversation(), runner.conversation()];
+	const turns = [ask(first, "one"), ask(second, "two")];
+	await setImmediate();
+	const sent = () => processes.map(({ bearer }) => runner.onRequest(request(bearer))?.headers.get("authorization"));
+	assert.deepEqual(sent(), ["Bearer one", "Bearer two"]);
+	processes[0].finish();
+	await turns[0];
+	assert.deepEqual(sent(), [null, "Bearer two"], "the end of one turn leaves the other's token usable");
+	assert.equal(processes[0].methods.at(-1), "session/prompt");
+	processes[1].finish();
+	await turns[1];
+	await setImmediate();
+	assert.equal(processes[0].methods.at(-1), "session/close");
+	assert.equal(processes[1].methods.at(-1), "session/prompt");
+	// The stopped conversation continues in a new process.
+	const next = ask(first, "one");
+	await setImmediate();
+	assert.ok(processes[2].methods.includes("session/resume"));
+	processes[2].finish();
+	await next;
 });
 
 test("a warm process serves the first turn and survives a confirmed cancellation", async () => {
@@ -206,9 +259,6 @@ test("a warm process serves the first turn and survives a confirmed cancellation
 	await setImmediate();
 	assert.deepEqual(methods, ["initialize", "session/new"]);
 	assert.equal(runner.onRequest(request(bearer)).status, 403);
-	// Another conversation must not take the process away before its own turn.
-	await runner.conversation().warm(vm, { model: "opus" });
-	assert.equal(starts, 1);
 
 	const controller = new AbortController();
 	const updates = [];

@@ -10,6 +10,10 @@ node ../../tests/gondolin-vm.mjs
 node ../../tests/gondolin-host-store.mjs
 ```
 
+Claude and agy are programs of several hundred megabytes, which start slowly from a mounted host directory. So Pi
+puts each on a small read-only disk in `~/.cache/pi-gondolin/agents`, which all guests share. After an update of
+either, Pi builds its new disk in the background. Until that is ready, guests use the host directory.
+
 Rebuild after changing image packages, guest scripts or build inputs. Restart Pi or `/reload`
 to load extension changes. Pi's normal session/resume behavior is unchanged.
 
@@ -33,7 +37,7 @@ to load extension changes. Pi's normal session/resume behavior is unchanged.
 
 `subagent({ agent: "pi", task: "Review ...", background: true })` starts an
 independent review. Omit `background` to wait for the answer. Calls start without a
-confirmation dialog and time out after ten minutes. Background results return to the parent
+confirmation dialog and have no time limit, except that a Claude turn ends after one hour. Background results return to the parent
 session automatically. Each new conversation gets a short ID such as `a1`.
 Use `subagent({ id: "a1", task: "Check the second finding again" })` to follow
 up. Supply either `agent` or `id`. A busy conversation cannot accept another turn.
@@ -47,7 +51,7 @@ Delegation is read-only by default. To delegate implementation explicitly, ask P
 `subagent({ agent: "claude", write: true, background: true, task: "Implement ..." })`.
 `write: true` allows Claude or `agy` to run guest commands and change host workspace files
 without further prompts. Claude gets the project's instructions and the
-same guest tools as an interactive Claude tab. The ten-minute timeout still applies.
+same guest tools as an interactive Claude tab.
 Use `write: true` again for each delegated follow-up. Read-only conversations cannot
 be upgraded, and Pi subagents are always read-only.
 
@@ -56,7 +60,7 @@ be upgraded, and Pi subagents are always read-only.
 The installed `~/.local/bin/agy` works like Claude Code, with your Google subscription: as a
 subagent, with `write: true` for implementation, in a tab with `/tab agy`, and as the main model
 (`antigravity` in the model selector). It follows Pi's thinking level, from low to xhigh.
-Unlike with Claude, several conversations can run at once. Subagents and tabs use Gemini Helium. The models are listed in
+Subagents and tabs use Gemini Helium. The models are listed in
 `agyModels` in `agy.ts`; `agy models` shows what your subscription has. With an Antigravity main model, `usage.ts` shows
 the 5-hour and weekly usage in the footer. It asks `agy usage` on the host after each turn.
 
@@ -130,7 +134,8 @@ Pi uses the current model and thinking level with a fresh transcript and only
 provider runs on the host; the guest receives no provider credentials.
 
 Use `agent: "claude"` to run Claude Code with Read, Glob and Grep in the VM.
-Only one Claude task can run at a time. Both backends send the task and selected
+Any number of Claude, agy and Pi tasks can run at the same time, in this project and in others. They share
+the subscription's limits. Tasks with `write: true` also share `/workspace`, so give parallel ones different files. Both backends send the task and selected
 file contents to their respective providers.
 
 `./build.sh` verifies Claude Code and the pinned Claude ACP adapter (0.120.0)
@@ -152,12 +157,13 @@ mkdir -p ~/.local/state/pi
 chmod 600 ~/.local/state/pi/claude-token
 ```
 
-The conversation that ran last keeps its guest ACP process, so a follow-up starts at once.
+Each conversation keeps its own guest ACP process, so a follow-up starts at once and no conversation stops another.
+Of all Claude and agy processes that are idle, six stay. Beyond that the longest idle one stops, because the guest has little
+memory and no swap. Its conversation resumes in a new process, in about a second.
 The process gets a random placeholder, which the host accepts only while a turn runs.
 Selecting a Claude model starts it early, before the first message. It survives an interrupt that
-Claude confirms within 1.5 seconds. Another conversation, model or system prompt, or a failure
+Claude confirms within 1.5 seconds. Another model or system prompt, or a failure
 starts a new process with a new placeholder. It reloads the transcript from the conversation's temporary guest home.
-Only one process is kept, because the guest has little memory and no swap.
 Each API reply reports the subscription's 5-hour and weekly usage. `usage.ts` shows it in the footer,
 from the first reply on.
 The host offers no ACP filesystem or terminal services. Each read-only delegated prompt has a ten-turn
@@ -206,7 +212,8 @@ sandboxfs, excludes non-root users. No host ownership changes are needed.
 
 Login shells load approved environments via direnv and nix-direnv. Inspect the
 project before `direnv allow`; host approvals are not imported. `/cache/direnv`
-holds guest approvals and layouts, not the host's `.direnv`. A new Bash call
+holds guest approvals and layouts, not the host's `.direnv`. All guests of a project share the approvals
+(`direnv` beside its disks). Each disk has its own layouts, so the first load on a new one is slow. A new Bash call
 loads a newly approved environment. Use `direnv exec subdir …` for a nested
 project in a noninteractive command. Test packaged `nix build` outputs too.
 

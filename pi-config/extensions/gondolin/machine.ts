@@ -6,7 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { type HttpHooks, ReadonlyProvider, RealFSProvider, type VirtualProvider, VM } from "@earendil-works/gondolin";
 
-const STORAGE = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "pi-gondolin");
+export const STORAGE = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "pi-gondolin");
 
 // A mounted ext4 disk must never have two writers. Concurrent sessions get
 // distinct slots, reusing the first free one on the next launch.
@@ -43,10 +43,10 @@ process.env.GONDOLIN_NATIVE_BIN ??= path.join(
 );
 
 // Gondolin only exposes the root drive. This launcher adds the disk it is named
-// after, a balloon that returns freed guest memory to the host, and a
-// software-only display. No host GPU or sockets. Gondolin's file server takes
-// 100 ms to set up each queue, and more than one does not read files faster.
-const QEMU = `#!/bin/sh
+// after, the agents' read-only disks, a balloon that returns freed guest memory to
+// the host, and a software-only display. No host GPU or sockets. Gondolin's file
+// server takes 100 ms to set up each queue, and more than one does not read files faster.
+const launcher = (agents: Record<string, string>) => `#!/bin/sh
 for arg; do
   shift
   case $arg in vhost-user-fs-device,*) arg=\${arg%num-request-queues=*}num-request-queues=1 ;; esac
@@ -55,16 +55,23 @@ done
 exec /usr/bin/qemu-system-x86_64 "$@" \\
   -drive "file=\${0%.qemu-x86_64},format=raw,if=none,id=cache,discard=unmap" \\
   -device virtio-blk-device,drive=cache \\
-  -device virtio-balloon-device,free-page-reporting=on \\
+${Object.entries(agents).map(([name, disk]) => `  -drive "file=\${0%/projects/*}/agents/${path.basename(disk)},format=raw,if=none,id=${name},readonly=on" \\
+  -device virtio-blk-device,drive=${name},serial=${name} \\
+`).join("")}  -device virtio-balloon-device,free-page-reporting=on \\
   -global virtio-mmio.force-legacy=false -device virtio-gpu-device -device virtio-mouse-device -device virtio-keyboard-device
 `;
 
-export async function boot(project: string, disk: string, mounts: Record<string, VirtualProvider>, httpHooks?: HttpHooks) {
+/** Start a guest. `agents` has a disk for each agent, by name, to use instead of its mounted directory. */
+export async function boot(project: string, disk: string, mounts: Record<string, VirtualProvider>, httpHooks?: HttpHooks, agents: Record<string, string> = {}) {
 	if (!fs.existsSync(disk)) createDisk(disk);
 	if (!fs.lstatSync(disk).isFile()) throw new Error(`Not a regular guest disk: ${disk}`);
 	const qemuPath = `${disk}.qemu-x86_64`;
 	// Gondolin checks QEMU's features again whenever this file changes.
-	if (!fs.existsSync(qemuPath) || fs.readFileSync(qemuPath, "utf8") !== QEMU) fs.writeFileSync(qemuPath, QEMU, { mode: 0o700 });
+	const qemu = launcher(agents);
+	if (!fs.existsSync(qemuPath) || fs.readFileSync(qemuPath, "utf8") !== qemu) fs.writeFileSync(qemuPath, qemu, { mode: 0o700 });
+	// Each disk has its own /cache, but an environment approved in one guest of this project is approved in all.
+	const approvals = path.join(path.dirname(disk), "direnv");
+	fs.mkdirSync(approvals, { recursive: true, mode: 0o700 });
 	const gitIdentity = ["user.name", "user.email"].map((key) => hostGitConfig(project, key));
 	const vm = await VM.create({
 		sessionLabel: `pi ${path.basename(project)}`,
@@ -74,7 +81,7 @@ export async function boot(project: string, disk: string, mounts: Record<string,
 		memory: "4G",
 		cpus: 4,
 		env: { XDG_CACHE_HOME: "/cache", NIX_SSL_CERT_FILE: "/run/gondolin/ca-certificates.crt" },
-		vfs: { mounts: { ...mounts, "/host/nix/store": new ReadonlyProvider(new RealFSProvider("/nix/store")) } },
+		vfs: { mounts: { ...mounts, "/host/direnv": new RealFSProvider(approvals), "/host/nix/store": new ReadonlyProvider(new RealFSProvider("/nix/store")) } },
 	});
 	return initialize(vm, copyNixDatabase(), gitIdentity);
 }
@@ -138,6 +145,11 @@ async function initialize(vm: VM, packages: Buffer, gitIdentity: string[]) {
 			mount --bind /mnt/cache /cache
 			chown pi:pi /cache
 			su-exec pi mkdir -p /cache/direnv/data
+			mount --bind /host/direnv /cache/direnv/data
+			for dev in /sys/block/vd*; do
+				agent=$(cat "$dev/serial")
+				[ -z "$agent" ] || mount -o ro "/dev/\${dev##*/}" "/opt/$agent"
+			done
 			addgroup -S nixbld
 			for n in 0 1 2 3; do
 				adduser -SH -G nixbld nixbld$n

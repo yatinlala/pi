@@ -1,6 +1,7 @@
 // Claude retains its transcript in the guest. Each process gets a new bearer, which works only during a turn.
 import { randomBytes } from "node:crypto";
 import { startAcp } from "./acp.mjs";
+import { createIdlePool } from "./idle.mjs";
 
 const tools = ["Read", "Glob", "Grep"];
 const defaults = { settingSources: [], strictMcpConfig: true, allowDangerouslySkipPermissions: false };
@@ -10,7 +11,6 @@ const readOnly = {
 	...defaults,
 	tools,
 	allowedTools: tools,
-	maxTurns: 10,
 	extraArgs: { restricted: null, "disable-slash-commands": null, "no-chrome": null },
 };
 
@@ -18,28 +18,19 @@ const readOnly = {
 const guestKinds = new Set(["read", "edit", "delete", "move", "search", "execute", "think", "fetch"]);
 export const allowGuestTool = (toolCall) => guestKinds.has(toolCall?.kind);
 
-/** Runs one turn at a time and keeps one process: a guest has little memory and no swap. */
-export function createClaudeRunner() {
-	/** The running turn. The real token is usable only while it is set. */
-	let active;
-	/** The process of the conversation that ran last. */
-	let live;
-
-	let stopping = Promise.resolve();
-
-	/** Resolves when no earlier process can still write its transcript. */
-	function stopLive() {
-		if (live) stopping = live.agent.stop();
-		live = undefined;
-		return stopping;
-	}
+/** Runs one process for each conversation, so conversations work at the same time. `pool` stops the idle ones when there are many. */
+export function createClaudeRunner(pool = createIdlePool()) {
+	/** The conversations with a process, by its bearer. The real token is usable only while the conversation has a `turn`. */
+	const bearers = new Map();
 	return {
 		onRequest(request) {
-			if (!live || request.headers.get("authorization") !== live.bearer) return;
+			const state = bearers.get(request.headers.get("authorization"));
+			if (!state) return;
+			const { turn } = state;
 			const url = new URL(request.url);
 			if (
-				!active ||
-				active.signal.aborted ||
+				!turn ||
+				turn.signal.aborted ||
 				request.method !== "POST" ||
 				url.origin !== "https://api.anthropic.com" ||
 				url.pathname !== "/v1/messages" ||
@@ -47,15 +38,27 @@ export function createClaudeRunner() {
 				(request.headers.has("host") && request.headers.get("host") !== url.host)
 			)
 				return new Response(null, { status: 403 });
-			request.headers.set("authorization", `Bearer ${active.token}`);
+			request.headers.set("authorization", `Bearer ${turn.token}`);
 			return request;
 		},
 		conversation(mode = "delegated") {
 			const interactive = mode === "interactive";
 			const home = `/tmp/claude-${randomBytes(16).toString("hex")}`;
-			const conversation = { prompt, warm, close };
+			/** `turn` is the running turn and `live` the process. */
+			const state = { turn: undefined, live: undefined };
+			/** The session to resume, once it has a turn. */
 			let sessionId;
+			let stopping = Promise.resolve();
 
+			/** Resolves when no earlier process can still write the transcript. Never rejects. */
+			function stop() {
+				if (state.live) {
+					bearers.delete(state.live.bearer);
+					stopping = state.live.agent.stop();
+				}
+				state.live = undefined;
+				return stopping;
+			}
 			function start(vm, model, append) {
 				const placeholder = randomBytes(32).toString("hex");
 				const argv = [
@@ -77,45 +80,50 @@ export function createClaudeRunner() {
 					...(append ? { systemPrompt: { append } } : {}),
 				};
 				const agent = startAcp(vm, argv, { resume: sessionId, metadata, permission: interactive ? allowGuestTool : undefined });
-				return { conversation, model, append, agent, bearer: `Bearer ${placeholder}` };
+				state.live = { model, append, agent, bearer: `Bearer ${placeholder}` };
+				bearers.set(state.live.bearer, state);
 			}
-			const reusable = (model, append) =>
-				live?.conversation === conversation && live.agent.alive && live.model === model && live.append === append;
-			/** `append` adds to Claude Code's own system prompt. It and the model are fixed for a process, `effort` is not. */
-			async function prompt(vm, token, blocks, signal, onUpdate, /** @type {{ model?: string, append?: string, effort?: string }} */ { model = "opus", append, effort } = {}) {
-				if (!token || !blocks.length) throw new Error("Claude requires a token and a prompt");
-				if (active) throw new Error("Claude is already running in another conversation.");
-				signal.throwIfAborted();
-				active = { token, signal };
-				try {
-					if (!reusable(model, append)) {
-						await stopLive();
-						signal.throwIfAborted();
-						live = start(vm, model, append);
-					}
-					const { agent } = live;
+			const reusable = (model, append) => state.live?.agent.alive && state.live.model === model && state.live.append === append;
+			return {
+				/** `append` adds to Claude Code's own system prompt. It and the model are fixed for a process, `effort` is not. */
+				async prompt(vm, token, blocks, signal, onUpdate, /** @type {{ model?: string, append?: string, effort?: string }} */ { model = "opus", append, effort } = {}) {
+					if (!token || !blocks.length) throw new Error("Claude requires a token and a prompt");
+					if (state.turn) throw new Error("Claude is already running in this conversation.");
+					signal.throwIfAborted();
+					state.turn = { token, signal };
+					pool.remove(stop);
 					try {
-						await agent.prompt(blocks, signal, onUpdate, { effort });
+						if (!reusable(model, append)) {
+							await stop();
+							signal.throwIfAborted();
+							start(vm, model, append);
+						}
+						const { agent } = state.live;
+						try {
+							await agent.prompt(blocks, signal, onUpdate, { effort });
+						} finally {
+							sessionId = agent.sessionId;
+						}
 					} finally {
-						sessionId = agent.sessionId;
+						state.turn = undefined;
+						if (state.live?.agent.alive) pool.add(stop);
 					}
-				} finally {
-					active = undefined;
-				}
-			}
-			/** Start the process before the next prompt, unless a turn runs or another conversation has the process. */
-			async function warm(vm, { model, append }) {
-				if (active || (live && live.conversation !== conversation) || reusable(model, append)) return;
-				await stopLive();
-				if (active || live) return;
-				live = start(vm, model, append);
-				live.agent.warm();
-			}
-			/** End this conversation's process. */
-			async function close() {
-				await (live?.conversation === conversation ? stopLive() : stopping);
-			}
-			return conversation;
+				},
+				/** Start the process before the next prompt. */
+				async warm(vm, { model, append }) {
+					if (state.turn || reusable(model, append)) return;
+					await stop();
+					if (state.turn || state.live) return;
+					start(vm, model, append);
+					state.live.agent.warm();
+					pool.add(stop);
+				},
+				/** End this conversation's process. */
+				async close() {
+					pool.remove(stop);
+					await stop();
+				},
+			};
 		},
 	};
 }

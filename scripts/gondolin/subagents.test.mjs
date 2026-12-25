@@ -141,12 +141,12 @@ test.each(["claude", "agy"])("%s implementation requires explicit write access o
 
 test("background work outlives the launching turn and wakes the parent once", async () => {
 	const pending = Promise.withResolvers();
-	const h = await harness([wait(pending)]);
+	const h = await harness([wait(pending), answer("other")]);
 	const parent = new AbortController();
 	const result = await h.call({ agent: "claude", background: true }, parent.signal);
 	assert.match(result.content[0].text, /Started a1/);
 	await assert.rejects(h.call({ id: "a1" }), /busy/);
-	await assert.rejects(h.call({ agent: "claude" }), /already running/);
+	assert.match((await h.call({ agent: "claude" })).content[0].text, /other/);
 	parent.abort();
 	await tick();
 	assert.deepEqual(h.messages, []);

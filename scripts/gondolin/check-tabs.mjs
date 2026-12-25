@@ -244,11 +244,8 @@ try {
 		await see(/sleep 99/);
 		type("/tab claude");
 		await see(/\[Claude · a2\]/);
-		type("blocked");
-		await see(/Claude is busy in a1/, /blocked/);
-		keys("Escape");
-		await see(/NORMAL/);
-		keys("d", "d", "i");
+		type("meanwhile");
+		await see(/ANSWER<meanwhile>/, /Claude · a1 …/);
 		type("/close");
 		await see(inMain, /main draft/, /Claude · a1 …/);
 		keys("M-l");

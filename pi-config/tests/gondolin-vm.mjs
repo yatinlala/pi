@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { RealFSProvider, ReadonlyProvider } from '../extensions/gondolin/node_modules/@earendil-works/gondolin/dist/src/index.js';
 
 const cacheHome = path.join(os.homedir(), '.cache');
@@ -12,9 +13,19 @@ process.env.XDG_CACHE_HOME = root;
 process.env.GIT_CONFIG_GLOBAL = path.join(root, 'gitconfig');
 fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[user]\n\tname = Test O\'Name\n\temail = test@example.com\n');
 const { boot, reserveDisk } = await import('../extensions/gondolin/machine.ts');
+const { agentDisks, buildAgentDisks } = await import('../extensions/gondolin/agent-disks.ts');
 
 const project = path.join(root, 'project');
 fs.mkdirSync(project);
+const agents = { claude: path.join(root, 'claude') };
+fs.mkdirSync(agents.claude);
+fs.writeFileSync(path.join(agents.claude, 'program'), 'v1');
+assert.deepEqual(agentDisks(agents), {});
+buildAgentDisks(agents);
+for (let i = 0; !agentDisks(agents).claude; i++) {
+  assert.ok(i < 100, 'the agent disk was not built');
+  await setTimeout(100);
+}
 
 async function session(...commands) {
   const slot = reserveDisk(project);
@@ -25,7 +36,8 @@ async function session(...commands) {
     const vm = await boot(project, slot.disk, {
       '/workspace': new RealFSProvider(project),
       '/pi-config': new ReadonlyProvider(new RealFSProvider(project)),
-    });
+      '/opt/claude': new ReadonlyProvider(new RealFSProvider(agents.claude)),
+    }, undefined, agentDisks(agents));
     try {
       await vm.fs.writeFile('/tmp/owned', 'test');
       let output;
@@ -56,6 +68,11 @@ try {
     echo 'export PROBE=$(direnv_layout_dir)' > .envrc
     test -r /pi-config/.envrc
     if touch /pi-config/forbidden 2>/dev/null; then exit 1; fi
+    test "$(cat /opt/claude/program)" = v1
+    test "$(stat -f -c %T /opt/claude)" = ext2/ext3
+    ! sudo mount -o remount,rw /opt/claude
+    for tool in grep find sed awk xargs sort tar diff; do $tool --version | grep -q GNU; done
+    grep -rn --include=.envrc --exclude-dir=none PROBE . >&2
   `, `
     test -z "$PROBE"
     direnv allow
@@ -98,7 +115,17 @@ NIX
     sync
   `);
   assert.match(output, /^\/nix\/store\/[a-z0-9]+-sandbox-probe$/);
+  // A second guest of the project has another disk, but the same approved environments.
+  const first = reserveDisk(project);
+  await session(`
+    test ! -e /cache/warm
+    test "$PROBE" = /cache/direnv/layouts/workspace
+  `);
+  first.release();
+  fs.writeFileSync(path.join(agents.claude, 'program'), 'v2, not on a disk yet');
+  assert.deepEqual(agentDisks(agents), {});
   assert.equal(await session(`
+    grep -q v2 /opt/claude/program
     test ! -e /etc/guest-only
     test "$PROBE" = /cache/direnv/layouts/workspace
     echo 'export PROBE=changed' > .envrc
@@ -108,7 +135,7 @@ NIX
     test -f /cache/warm
     test ! -e ${output}
   `), '');
-  console.log('PASS: non-root RPC, sudo, git identity, direnv, sandboxed build, Hyprland, exclusive slots, warm cache, fresh store and fresh root');
+  console.log('PASS: non-root RPC, agent disks, GNU tools, shared approvals, sudo, git identity, direnv, sandboxed build, Hyprland, exclusive slots, warm cache, fresh store and fresh root');
 } finally {
   fs.rmSync(root, { recursive: true });
 }

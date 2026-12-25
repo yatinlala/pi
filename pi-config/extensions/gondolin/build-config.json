@@ -8,6 +8,13 @@
     "rootfsPackages": [
       "linux-virt",
       "bash",
+      "coreutils",
+      "diffutils",
+      "findutils",
+      "gawk",
+      "grep",
+      "sed",
+      "tar",
       "ca-certificates",
       "curl",
       "e2fsprogs",

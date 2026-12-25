@@ -66,11 +66,6 @@ export function registerSubagents(
 		return session;
 	}
 
-	/** Claude's subscription serves one turn at a time. */
-	function claudeBusy(except?: Conversation) {
-		return [...sessions.values()].find((s) => s !== except && s.agent === "claude" && busy(s));
-	}
-
 	async function open(agent: Backend, mode: Mode, ctx: ExtensionContext): Promise<Conversation> {
 		if (agent === "pi" && !ctx.model) throw new Error("Select a Pi model first.");
 		const target = `${names[agent]} (${agent === "pi" ? ctx.model?.id : "subscription"})`;
@@ -81,14 +76,6 @@ export function registerSubagents(
 			registerTabCommands(child, () => ctx, id);
 			child.on("agent_start", () => tabs.update());
 			child.on("agent_settled", () => tabs.update(id, true));
-			if (agent !== "claude") return;
-			child.on("input", (event, view) => {
-				const other = claudeBusy(session);
-				if (!other) return;
-				view.ui.notify(`Claude is busy in ${other.id}. Wait for it or stop it first.`, "warning");
-				view.ui.setEditorText(event.text);
-				return { action: "handled" };
-			});
 		});
 		const session: Conversation = { id, mode, agent, target, task: "", runtime, close: setup.close };
 		sessions.set(id, session);
@@ -112,12 +99,11 @@ export function registerSubagents(
 	) {
 		signal?.throwIfAborted();
 		if (busy(session)) throw new Error(`${session.id} is busy. Wait for the current turn to finish.`);
-		if (session.agent === "claude" && claudeBusy()) throw new Error("Claude is already running.");
 		const label = `${session.id} (${session.target})`;
 		const job = new AbortController();
 		session.job = job;
 		session.task = task;
-		const signals = [job.signal, AbortSignal.timeout(600_000)];
+		const signals = [job.signal];
 		if (!background && signal) signals.push(signal);
 		const stop = AbortSignal.any(signals);
 		async function run() {
@@ -188,7 +174,7 @@ export function registerSubagents(
 		label: "Subagent",
 		promptSnippet: "Only delegate when the user asks: reviews to Pi, Claude Code or Antigravity, implementation to Claude Code or Antigravity",
 		description:
-			"Delegate only when the user explicitly asks. Work in /workspace. Read-only by default. Only when the user explicitly delegates implementation to Claude or Antigravity, set write: true for guest commands and workspace edits, including on follow-ups. Pass agent to start with fresh context, or id (e.g. a1) to continue a completed conversation. Give a self-contained initial task. pi uses the current model; claude uses the Claude subscription; agy uses the Google Antigravity subscription. Use background: true on separate calls to run independent reviews concurrently; the result arrives automatically. Only one Claude turn at a time.",
+			"Delegate only when the user explicitly asks. Work in /workspace. Read-only by default. Only when the user explicitly delegates implementation to Claude or Antigravity, set write: true for guest commands and workspace edits, including on follow-ups. Pass agent to start with fresh context, or id (e.g. a1) to continue a completed conversation. Give a self-contained initial task. pi uses the current model; claude uses the Claude subscription; agy uses the Google Antigravity subscription. Use background: true on separate calls to run independent tasks concurrently, with any mix of agents; the result arrives automatically. Tasks with write: true share one workspace, so run them at the same time only if they change different files.",
 		parameters: Type.Object(
 			{
 				agent: Type.Optional(Type.Union([Type.Literal("claude"), Type.Literal("agy"), Type.Literal("pi")])),

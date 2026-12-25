@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { ReadonlyProvider, RealFSProvider, type VM } from "@earendil-works/gondolin";
 import { type TSchema, Type } from "typebox";
+import { agentDisks, buildAgentDisks } from "./agent-disks.ts";
 import { agyInstalled, agyModels, installAgy, openAgy } from "./agy.ts";
 import { createClaudeRunner } from "./claude.mjs";
 import { type Conversation, createClaudeBridge } from "./bridge.ts";
@@ -11,6 +12,7 @@ import { readGuestFile, writeGuestFile } from "./files.ts";
 import { guestFind, guestGrep } from "./search.ts";
 import { registerSubagents } from "./subagents.ts";
 import { importClipboardFiles } from "./clipboard.ts";
+import { createIdlePool } from "./idle.mjs";
 import { boot, reserveDisk, versionMismatch } from "./machine.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { type Api, type AssistantMessageEventStream, getCurrentSystemPrompt, type Model } from "@earendil-works/pi-ai";
@@ -160,7 +162,8 @@ function createGondolinBashOps(vm: VM, localCwd: string): BashOperations {
 
 export default function (pi: ExtensionAPI) {
 	const localCwd = process.cwd();
-	const claude = createClaudeRunner();
+	const pool = createIdlePool();
+	const claude = createClaudeRunner(pool);
 	const configSource = resolveConfigSource();
 	const claudeSource = configSource && path.join(configSource, "build/claude");
 	const claudeInstalled = claudeSource && fs.existsSync(path.join(claudeSource, "claude-agent-acp"));
@@ -193,6 +196,7 @@ export default function (pi: ExtensionAPI) {
 			// otherwise mutate host-executed extensions during the write window.
 			...(configSource ? { [GUEST_CONFIG]: new ReadonlyProvider(new RealFSProvider(configSource)) } : {}),
 		};
+		const agents = { ...(claudeInstalled ? { claude: claudeSource } : {}), ...(agySource ? { agy: agySource } : {}) };
 		storage ??= reserveDisk(localCwd);
 		const created = await boot(localCwd, storage.disk, mounts, {
 			onRequest: claude.onRequest,
@@ -200,7 +204,8 @@ export default function (pi: ExtensionAPI) {
 			onResponse(response, request) {
 				if (new URL(request.url).origin === "https://api.anthropic.com") pi.events.emit("claude:reply", response.headers);
 			},
-		});
+		}, agentDisks(agents));
+		buildAgentDisks(agents);
 		vm = created;
 		showVmStatus(ctx);
 		ctx?.ui.notify(`Gondolin VM ready. ${localCwd} is mounted at ${GUEST_WORKSPACE}.`, "info");
@@ -336,6 +341,7 @@ export default function (pi: ExtensionAPI) {
 			if (!agyInstalled) throw new Error("Install Antigravity (agy) on the host and restart Pi.");
 			const guest = await ensureVm(ctx);
 			const bridge = createClaudeBridge(() => openAgy(ensureVm, {
+				pool,
 				readOnly: mode === "delegated",
 				instructions: mode === "implementation" ? () => instructions : undefined,
 			}), "Antigravity");
@@ -430,7 +436,7 @@ export default function (pi: ExtensionAPI) {
 		})));
 	}
 	if (agyInstalled) {
-		registerMain("antigravity", "Antigravity", (append, summary) => openAgy(ensureVm, { instructions: append, readOnly: summary }), Object.entries(agyModels).map(([id, name]) => ({
+		registerMain("antigravity", "Antigravity", (append, summary) => openAgy(ensureVm, { pool, instructions: append, readOnly: summary }), Object.entries(agyModels).map(([id, name]) => ({
 			id,
 			name,
 			reasoning: true,

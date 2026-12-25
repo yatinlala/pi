@@ -76,6 +76,7 @@ mock.module(join(extension, "machine.ts"), () => ({
 	reserveDisk: () => ({ disk: "", release() {} }),
 	versionMismatch: async () => undefined,
 }));
+mock.module(join(extension, "agent-disks.ts"), () => ({ agentDisks: () => ({}), buildAgentDisks() {} }));
 process.env.PI_CODING_AGENT_DIR = agentDir;
 // Bun reads HOME only once.
 spyOn(os, "homedir").mockReturnValue(root);
