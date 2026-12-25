@@ -65,6 +65,7 @@ async function ensureRouter() {
   child.on('error', error => { childError = error; });
   child.on('exit', (code, signal) => {
     if (stopping) return;
+    server.close(); // Later clients start a new supervisor and router.
     childError = new Error(`Managed llama-server exited (${signal || code}); see ${address.log}`);
     for (const socket of peers) { send(socket, { error: childError.message }); socket.end(); }
     scheduleIdle();

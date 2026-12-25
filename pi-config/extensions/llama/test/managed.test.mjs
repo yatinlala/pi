@@ -79,6 +79,17 @@ test('reload/new session reattaches within shutdown grace', async t => {
   assert.equal((await readFile(join(c.modelsDir, 'starts'), 'utf8')).trim(), 'start');
   b.close();
 });
+test('reconnecting right after the router died starts another one', async t => {
+  const c = await fixture(t);
+  let lost;
+  const a = await acquire(c, message => { lost = message; }); t.after(() => a.close());
+  process.kill(Number(await readFile(join(c.modelsDir, 'router.pid'), 'utf8')), 'SIGKILL');
+  await until(() => lost);
+  assert.match(lost, /exited \(SIGKILL\)/);
+  const b = await acquire(c); t.after(() => b.close());
+  assert.equal(b.owned, true);
+  assert.equal((await discover(c)).models.length, 1);
+});
 test('external server is reused and never stopped', async t => {
   const c = await fixture(t);
   const p = await startExternal(t, c);
