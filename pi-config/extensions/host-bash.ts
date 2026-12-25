@@ -18,8 +18,8 @@ const purposeField = Type.Optional(Type.String({
 }));
 
 function escapeControls(text: string): string {
-	// Render terminal controls and bidi overrides visibly; never send them to the terminal.
-	return text.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, (ch) =>
+	// Render terminal controls and invisible characters (zero-width, bidi overrides) visibly; never send them to the terminal.
+	return text.replace(/[\p{Cc}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu, (ch) =>
 		ch === "\n" ? ch : `\\u{${ch.codePointAt(0)!.toString(16)}}`,
 	);
 }
