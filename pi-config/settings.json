@@ -1,7 +1,7 @@
 {
   "lastChangelogVersion": "1.11.0",
-  "defaultProvider": "openai-codex",
-  "defaultModel": "gpt-6.3-astra",
+  "defaultProvider": "claude-code",
+  "defaultModel": "opus",
   "defaultThinkingLevel": "low",
   "enableInstallTelemetry": false,
   "theme": "gruvbox",
