@@ -232,7 +232,13 @@ export default function (pi: ExtensionAPI) {
 			...(configSource ? { [GUEST_CONFIG]: new ReadonlyProvider(new RealFSProvider(configSource)) } : {}),
 		};
 		storage ??= reserveDisk(localCwd);
-		const created = await boot(localCwd, storage.disk, mounts, { onRequest: claude.onRequest });
+		const created = await boot(localCwd, storage.disk, mounts, {
+			onRequest: claude.onRequest,
+			// usage.ts reads the subscription's limits from the headers.
+			onResponse(response, request) {
+				if (new URL(request.url).origin === "https://api.anthropic.com") pi.events.emit("claude:reply", response.headers);
+			},
+		});
 		vm = created;
 		showVmStatus(ctx);
 		ctx?.ui.notify(`Gondolin VM ready. ${localCwd} is mounted at ${GUEST_WORKSPACE}.`, "info");

@@ -75,8 +75,14 @@ async function see(pattern) {
 try {
 	for (const path of [join(config, "extensions"), join(config, "build/claude"), project, cache, state])
 		await mkdir(path, { recursive: true });
-	for (const name of ["gondolin", "vim-editor.ts", "compact-tool-calls.ts"])
+	for (const name of ["gondolin", "vim-editor.ts", "compact-tool-calls.ts", "usage.ts"])
 		await symlink(resolve("pi-config/extensions", name), join(config, "extensions", name));
+	// The scripted agent sends no API request, so this stands in for the headers of a reply.
+	const limits = { "anthropic-ratelimit-unified-5h-utilization": "0.12", "anthropic-ratelimit-unified-7d-utilization": "0.4" };
+	await writeFile(
+		join(config, "extensions/reply.ts"),
+		`export default (pi) => pi.on("agent_start", () => pi.events.emit("claude:reply", new Headers(${JSON.stringify(limits)})));`,
+	);
 	await symlink(join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "gondolin"), join(cache, "gondolin"));
 	await writeFile(join(config, "build/claude/claude-agent-acp"), agent, { mode: 0o755 });
 	await writeFile(join(state, "claude-token"), "sk-ant-oat-dummy", { mode: 0o600 });
@@ -101,10 +107,11 @@ try {
 		console.log((await see(/<new opus rules=True seen=first last=first starts=1 warm=True>/)).replace(/\n\s*\n+/g, "\n"));
 		type("second");
 		await see(/<new opus rules=True seen= last=second starts=1 warm=True>/);
-		console.log("PASS: Claude is the default model, keeps its conversation and gets the project rules");
+		await see(/VM: on Usage: 5h 12% week 40%/);
+		console.log("PASS: Claude is the default model, keeps its conversation, gets the project rules and shows its usage");
 
 		await switchTo("mock/local");
-		await see(/ local\s/);
+		await see(/ local\s[\s\S]*VM: on *\n/);
 		type("ask the other model");
 		await see(/MOCK_REPLY/);
 		assert.ok(tools.includes("bash"));

@@ -121,6 +121,8 @@ Selecting a Claude model starts it early, before the first message. It survives 
 Claude confirms within 1.5 seconds. Another conversation, model or system prompt, or a failure
 starts a new process with a new placeholder. It reloads the transcript from the conversation's temporary guest home.
 Only one process is kept, because the guest has little memory and no swap.
+Each API reply reports the subscription's 5-hour and weekly usage. `usage.ts` shows it in the footer,
+from the first reply on.
 The host offers no ACP filesystem or terminal services. Each delegated prompt has a ten-turn
 Claude Code limit. No guest login or runtime download is needed.
 
