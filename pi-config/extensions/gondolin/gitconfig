@@ -1,2 +1,6 @@
 [safe]
     directory = /workspace
+[core]
+	# Each VM has its own inode numbers. Without this, sessions that share a checkout
+	# invalidate its index for each other, and git reads every file again.
+	checkStat = minimal
