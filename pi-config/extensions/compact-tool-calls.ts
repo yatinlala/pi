@@ -160,7 +160,7 @@ function diffFromPatch(patch: string): string[] {
 
 const titles: Record<string, string> = {
 	bash: "Bash", host_bash: "Host Bash", edit: "Edit", host_edit: "Edit", write: "Write",
-	read: "Read", grep: "Grep", find: "Find", ls: "List", claude: "Claude",
+	read: "Read", grep: "Grep", find: "Find", ls: "List", claude: "Claude", subagent: "Subagent",
 };
 
 export default function compactToolCalls(pi: ExtensionAPI) {
@@ -178,11 +178,14 @@ export default function compactToolCalls(pi: ExtensionAPI) {
 				const fields = args as Record<string, unknown> | undefined;
 				// Any other Claude Code tool names itself in its arguments.
 				const title = name === "claude" && typeof fields?.tool === "string" ? clean(fields.tool) : titles[name];
-				const target = shell ? fields?.command : search ? fields?.pattern : name === "claude" ? fields?.title :
+				const target = shell ? fields?.command : search ? fields?.pattern : name === "claude" ? fields?.title : name === "subagent" ? fields?.task :
 					fields?.path ?? fields?.file_path ?? (name === "ls" ? "." : undefined);
 				const from = Number(fields?.offset ?? 1);
 				const range = name === "read" && (fields?.offset || fields?.limit) ? `:${from}${fields?.limit ? `-${from + Number(fields.limit) - 1}` : ""}` : "";
-				const detail = typeof target === "string" ? clean(target) + range : "…";
+				// The task alone does not show which conversation runs it, or with what access.
+				const scope = name === "subagent"
+					? `${[fields?.agent ?? fields?.id, fields?.write && "write", fields?.background && "background"].filter(Boolean).join(", ")}: ` : "";
+				const detail = typeof target === "string" ? clean(scope + target) + range : "…";
 				if (edit && !context.expanded && !context.isPartial && !context.isError) return rows(theme, false, () => []);
 				const dot = theme.fg(context.isError ? "error" : "accent", "●");
 				const call = getCall(context.toolCallId, name);
@@ -225,7 +228,7 @@ export default function compactToolCalls(pi: ExtensionAPI) {
 				const path = typeof rawPath === "string" ? clean(rawPath).replaceAll("\n", " ") : "file";
 				const text = clean(result.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n")).replace(/\n+$/, "");
 				const details: { diff?: unknown; patch?: unknown } | undefined = result.details;
-				const indent = " ".repeat(shell ? titles[name].length + 3 : 5);
+				const indent = " ".repeat(shell || name === "subagent" ? titles[name].length + 3 : 5);
 				const gutter = theme.fg("muted", "  ⎿") + indent.slice(3);
 				const timeout = (context.args as { timeout?: unknown } | undefined)?.timeout;
 				if (edit && !context.isError && !options.isPartial) {

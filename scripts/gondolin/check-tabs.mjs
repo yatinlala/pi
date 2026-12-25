@@ -53,6 +53,8 @@ async function claude(prompt, res) {
 		await folded.promise;
 		send(call(5, "Bash", { command: "running" })[3], chunk("BREAK"));
 		send(call(6, "Bash", { command: "alone" }), chunk("LOOKED"));
+	} else if (prompt.startsWith("report")) {
+		send(chunk("REPORT_1\nREPORT_2\nREPORT_3"));
 	} else if (prompt === "hang") {
 		send(tool("t4", "Bash", { command: "sleep 99" }).slice(0, 3), { sessionUpdate: "usage_update", used: 1 });
 		return;
@@ -80,10 +82,13 @@ const server = createServer(async (req, res) => {
 	}
 	assert.doesNotMatch(data, /SECOND_STREAM|ANSWER</);
 	res.writeHead(200, { "content-type": "text/event-stream" });
+	const last = JSON.parse(data).messages.at(-1);
+	const delegate = last.role === "user" && /^DELEGATE (.*)/.exec(typeof last.content === "string" ? last.content : last.content[0].text);
 	const content = Array.from({ length: 90 }, (_, i) => `Line ${i + 1} of MAIN`).join("\n");
+	const call = { index: 0, id: `s${prompts.length}`, type: "function", function: { name: "subagent", arguments: delegate?.[1] } };
 	for (const [delta, finish_reason] of [
-		[{ role: "assistant", content }, null],
-		[{}, "stop"],
+		[delegate ? { role: "assistant", tool_calls: [call] } : { role: "assistant", content: last.role === "tool" ? "DELEGATED" : content }, null],
+		[{}, delegate ? "tool_calls" : "stop"],
 	]) {
 		const event = {
 			id: "mock",
@@ -291,6 +296,22 @@ try {
 		);
 		type("after interrupt");
 		await see(/ANSWER<after interrupt>/);
+
+		type("/close");
+		await see(noTabs);
+		const delegate = (args) => type(`DELEGATE ${JSON.stringify(args)}`);
+		delegate({ agent: "claude", write: true, task: "report" });
+		await see(/● Subagent\(claude, write: report\)\n  ⎿ {8}a8 \(claude\):\n {11}REPORT_1\n {11}… \+2 lines\n[\s\S]*DELEGATED/);
+		keys("C-o");
+		await see(/ {11}REPORT_1\s*\n {11}REPORT_2\s*\n {11}REPORT_3\s*\n/);
+		keys("C-o");
+		await see(/REPORT_1\n {11}… \+2 lines/);
+		delegate({ agent: "pi", task: "unavailable" });
+		await see(/● Subagent\(pi: unavailable\)\n  ⎿ {8}Not scripted\n/);
+		delegate({ agent: "claude", background: true, task: "report later" });
+		await see(/● Subagent\(claude, background: report later\)\n  ⎿ {8}Started a9 /);
+		await see(/REPORT_3/);
+		console.log("PASS: subagent calls show their scope, result, failure and background start");
 		type("/quit");
 		await shutdown.promise;
 		await until(
