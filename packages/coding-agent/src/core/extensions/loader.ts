@@ -26,8 +26,8 @@ import {
 } from "../source-info.ts";
 import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
-import { embeddedFactories } from "./embedded-factories.ts";
-import { fingerprintExtension } from "./extension-fingerprint.ts";
+import { embeddedFactories, embeddedFingerprint } from "./embedded-factories.ts";
+import { fingerprintExtensions } from "./extension-fingerprint.ts";
 import type {
 	EntryRenderer,
 	Extension,
@@ -618,14 +618,23 @@ function isCurrentCacheToken(cacheToken: ExtensionCacheToken | undefined): cache
 	);
 }
 
-async function loadExtensionModule(extensionPath: string, cacheToken?: ExtensionCacheToken) {
+/** Whether to use the embedded extensions. After an edit all load from disk, so /reload shows it. */
+function embeddedExtensionsAreCurrent(): boolean {
 	const extensionsDir = path.join(getAgentDir(), "extensions");
-	const relativePath = path.relative(extensionsDir, extensionPath);
-	const realRelativePath = path.relative(canonicalizePath(extensionsDir), canonicalizePath(extensionPath));
-	for (const key of new Set([relativePath, realRelativePath])) {
-		const embedded = embeddedFactories.get(key);
-		// An extension edited since the build loads from disk, so /reload shows the edit.
-		if (embedded && embedded.fingerprint === fingerprintExtension(extensionsDir, key)) return embedded.factory;
+	return (
+		embeddedFactories.size > 0 &&
+		fs.existsSync(extensionsDir) &&
+		fingerprintExtensions(extensionsDir) === embeddedFingerprint
+	);
+}
+
+async function loadExtensionModule(extensionPath: string, useEmbedded: boolean, cacheToken?: ExtensionCacheToken) {
+	if (useEmbedded) {
+		const extensionsDir = path.join(getAgentDir(), "extensions");
+		const embedded =
+			embeddedFactories.get(path.relative(extensionsDir, extensionPath)) ??
+			embeddedFactories.get(path.relative(canonicalizePath(extensionsDir), canonicalizePath(extensionPath)));
+		if (embedded) return embedded;
 	}
 
 	if (isCurrentCacheToken(cacheToken)) {
@@ -707,12 +716,13 @@ async function loadExtension(
 	cwd: string,
 	eventBus: EventBus,
 	runtime: ExtensionRuntime,
+	useEmbedded: boolean,
 	cacheToken?: ExtensionCacheToken,
 ): Promise<{ extension: Extension | null; error: string | null }> {
 	const resolvedPath = resolvePath(extensionPath, cwd);
 
 	try {
-		const factory = await loadExtensionModule(resolvedPath, cacheToken);
+		const factory = await loadExtensionModule(resolvedPath, useEmbedded, cacheToken);
 		time(`${extensionPath} module import`, "extensions");
 		if (!factory) {
 			return { extension: null, error: `Extension does not export a valid factory function: ${extensionPath}` };
@@ -758,6 +768,7 @@ async function loadExtensionsInternal(
 	const resolvedCwd = cacheToken?.cwd ?? resolvePath(cwd);
 	const resolvedEventBus = eventBus ?? createEventBus();
 	const resolvedRuntime = runtime ?? createExtensionRuntime();
+	const useEmbedded = embeddedExtensionsAreCurrent();
 
 	for (const extPath of paths) {
 		const { extension, error } = await loadExtension(
@@ -765,6 +776,7 @@ async function loadExtensionsInternal(
 			resolvedCwd,
 			resolvedEventBus,
 			resolvedRuntime,
+			useEmbedded,
 			cacheToken,
 		);
 

@@ -2,12 +2,15 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EmbeddedExtension } from "../src/core/extensions/embedded-factories.ts";
-import { fingerprintExtension } from "../src/core/extensions/extension-fingerprint.ts";
+import { fingerprintExtensions } from "../src/core/extensions/extension-fingerprint.ts";
 import { loadExtensions } from "../src/core/extensions/loader.ts";
+import type { ExtensionFactory } from "../src/core/extensions/types.ts";
 
-const { embeddedFactories } = vi.hoisted(() => ({ embeddedFactories: new Map<string, EmbeddedExtension>() }));
-vi.mock("../src/core/extensions/embedded-factories.ts", () => ({ embeddedFactories }));
+const embedded = vi.hoisted(() => ({
+	embeddedFactories: new Map<string, ExtensionFactory>(),
+	embeddedFingerprint: "",
+}));
+vi.mock("../src/core/extensions/embedded-factories.ts", () => embedded);
 
 describe("embedded extensions", () => {
 	let agentDir: string;
@@ -23,14 +26,15 @@ describe("embedded extensions", () => {
 		);
 		writeFileSync(join(extensionsDir, "tool", "name.ts"), `export const name = "disk";`);
 		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
-		embeddedFactories.set("tool/index.ts", {
-			factory: (pi) => pi.registerCommand("embedded", { handler: async () => {} }),
-			fingerprint: fingerprintExtension(extensionsDir, "tool/index.ts"),
-		});
+		writeFileSync(join(extensionsDir, "other.ts"), "export default () => {};");
+		embedded.embeddedFactories.set("tool/index.ts", (pi) =>
+			pi.registerCommand("embedded", { handler: async () => {} }),
+		);
+		embedded.embeddedFingerprint = fingerprintExtensions(extensionsDir);
 	});
 
 	afterEach(() => {
-		embeddedFactories.clear();
+		embedded.embeddedFactories.clear();
 		vi.unstubAllEnvs();
 		rmSync(agentDir, { recursive: true, force: true });
 	});
@@ -57,5 +61,10 @@ describe("embedded extensions", () => {
 	it("loads from disk once any file of the extension changed", async () => {
 		writeFileSync(join(extensionsDir, "tool", "name.ts"), `export const name = "edited";`);
 		expect(await loadedCommands()).toEqual(["edited"]);
+	});
+
+	it("loads from disk once another extension changed, because extensions can import each other", async () => {
+		writeFileSync(join(extensionsDir, "other.ts"), "export default () => undefined;");
+		expect(await loadedCommands()).toEqual(["disk"]);
 	});
 });

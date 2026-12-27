@@ -1,26 +1,27 @@
-/** Tells whether an extension on disk is still the one a build embedded. */
+/** Detects whether the extensions on disk are still the ones that a build embedded. */
 
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
 /**
- * Hash the file or directory in `extensionsDir` that holds the entry `key` (a path relative to it).
+ * Hash every file in `dir`. An extension can import from any other, so they are only valid together.
  * Emacs lock files and installed dependencies are left out: the lockfile stands for the latter.
  */
-export function fingerprintExtension(extensionsDir: string, key: string): string {
+export function fingerprintExtensions(dir: string): string {
 	const hash = createHash("sha256");
-	const add = (file: string, name: string) => {
-		if (statSync(file).isDirectory()) {
-			for (const child of readdirSync(file).sort()) {
-				if (child !== "node_modules" && !child.startsWith(".#")) add(path.join(file, child), `${name}/${child}`);
+	const add = (parent: string) => {
+		for (const name of readdirSync(parent).sort()) {
+			if (name === "node_modules" || name.startsWith(".#")) continue;
+			const file = path.join(parent, name);
+			if (statSync(file).isDirectory()) {
+				add(file);
+				continue;
 			}
-			return;
+			const content = readFileSync(file);
+			hash.update(`${path.relative(dir, file)}\0${content.length}\0`).update(content);
 		}
-		const content = readFileSync(file);
-		hash.update(`${name}\0${content.length}\0`).update(content);
 	};
-	const root = key.split(/[\\/]/)[0]!;
-	add(path.join(extensionsDir, root), root);
+	add(dir);
 	return hash.digest("hex");
 }

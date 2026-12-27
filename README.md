@@ -4,13 +4,9 @@ It is AoT compiled w/ Bun, bundles extensions directly into the binary, and impl
 
 I've included my personal configuration in `pi-config/`. 
 
-Upon updating an extension, you are not required to rebuild. If an extension has been edited or added since last rebuild, it is loaded from disk, so `/reload` works as normal.
+Upon updating an extension, you are not required to rebuild. If an extension has been edited or added since last rebuild, all of them are loaded from disk, so `/reload` works as normal.
 
-`./build.sh` to build binary. refreshes model data, reinstalls deps, and updates bundled extensions
-`./build.sh --update` to build and rebase on upstream
-`./build.sh --link` to build and link `./pi-config/` to `~/.config/pi`
-`./build.sh --no-disk-code` to build a smaller, faster binary that needs a rebuild after an extension changes
-`./build.sh --full` to do all of the above, incl. the sandbox image
+`./build.sh` to build the binary; `./build.sh --help` lists the options. See [AOT.md](AOT.md).
 
 Claude Code and Google Antigravity (`agy`) run in the sandbox w/ their own subscriptions, as main models, tabs (`/tab claude`, `/tab agy`) or subagents. See the [setup](pi-config/extensions/gondolin/README.md#subagents).
 

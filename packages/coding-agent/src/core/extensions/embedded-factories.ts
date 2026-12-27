@@ -1,10 +1,6 @@
 import type { ExtensionFactory } from "./types.ts";
 
-export interface EmbeddedExtension {
-	factory: ExtensionFactory;
-	/** `fingerprintExtension` of the source the factory was built from. */
-	fingerprint: string;
-}
-
 // The local AOT build replaces this module in dist after the upstream build.
-export const embeddedFactories: ReadonlyMap<string, EmbeddedExtension> = new Map();
+export const embeddedFactories: ReadonlyMap<string, ExtensionFactory> = new Map();
+/** `fingerprintExtensions` of the directory that the factories were built from. */
+export const embeddedFingerprint: string = "";

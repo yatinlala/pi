@@ -10,8 +10,7 @@ nix develop --command ./build.sh
 ./build/pi-extensions
 ```
 
-With direnv enabled, `./build.sh` is enough. It reinstalls npm dependencies,
-refreshes model data, and embeds the extensions in `pi-config/`. Keep
+With direnv enabled, `./build.sh` is enough; `--help` lists its options. Keep
 `build/pi-extensions` beside its assets.
 
 To pull the official `upstream/stable` branch into a clean `bun-aot` checkout
@@ -36,8 +35,7 @@ merges `upstream/stable`.
 ## Config and extensions
 
 `pi-config/` holds the extensions, theme, settings, keybindings and prompt
-additions. `./build.sh --link` also links each of them into
-`$PI_CODING_AGENT_DIR` (default: `~/.config/pi`); once is enough. Logins,
+additions. Run `./build.sh --link` once to link them into Pi's config directory. Logins,
 sessions and other local state stay there as real files, outside this
 repository. `pi-config/skills/` is linked but ignored by git.
 
@@ -47,11 +45,10 @@ guest image; see `pi-config/extensions/gondolin/README.md`.
 The build embeds every extension in `pi-config/extensions`: top-level
 TypeScript and JavaScript files, and subdirectories with `pi.extensions` in
 `package.json` or an `index.ts` or `index.js` entry point. It also records a
-hash of each extension's files. Pi uses the embedded copy while the files on
-disk still match, and otherwise loads the extension from disk, so after an edit
+hash of the whole directory. Pi uses the embedded copies while the files on disk
+still match, and otherwise loads all extensions from disk, so after an edit
 `/reload` is enough. Rebuild to embed the new version, or after a change to Pi
-itself. With `--no-disk-code`, edited extensions need a rebuild.
+itself. With `--no-disk-code`, any edit needs a rebuild.
 
-Set `PI_VIM_EXTENSION` to override the Vim source path at build time. The
-Gondolin vendored VFS modules are explicit entry points because its runtime
+The Gondolin vendored VFS modules are explicit entry points because its runtime
 loader rewrites require paths.

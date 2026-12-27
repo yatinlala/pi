@@ -77,7 +77,7 @@ extensions="$root/pi-config/extensions"
 extension_dist=dist/core/extensions
 stage="$extension_dist/embedded-local"
 registry="$extension_dist/embedded-factories.js"
-node "$root/scripts/stage-aot-extensions.mjs" "$extensions" "$stage" "$registry" "${PI_VIM_EXTENSION:-}"
+node "$root/scripts/stage-aot-extensions.mjs" "$extensions" "$stage" "$registry"
 
 if [[ -d "$stage/gondolin" ]]; then
   while IFS= read -r -d '' file; do extra_entries+=("./$file"); done < <(
