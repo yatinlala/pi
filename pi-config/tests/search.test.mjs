@@ -1,11 +1,11 @@
-// Run with bun test scripts/gondolin/search.test.mjs after building pi-coding-agent.
+// Run with bun test pi-config/tests/search.test.mjs after building pi-coding-agent.
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { basename } from "node:path";
 import { createFindTool } from "@earendil-works/pi-coding-agent";
-import { guestFind, guestGrep } from "../../pi-config/extensions/gondolin/search.ts";
+import { guestFind, guestGrep } from "../extensions/gondolin/search.ts";
 
 // Exercise the guest argv with real fd and rg, without starting a VM.
 const vm = {

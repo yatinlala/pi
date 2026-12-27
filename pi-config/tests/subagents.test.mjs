@@ -1,4 +1,4 @@
-// Run with bun test scripts/gondolin/subagents.test.mjs
+// Run with bun test pi-config/tests/subagents.test.mjs
 import { afterAll, test } from "bun:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { registerSubagents } from "../../pi-config/extensions/gondolin/subagents.ts";
+import { registerSubagents } from "../extensions/gondolin/subagents.ts";
 
 const agentDir = mkdtempSync(join(tmpdir(), "pi-subagents-"));
 process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -29,32 +29,41 @@ async function harness(replies, tools = []) {
 	const core = createFauxCore({});
 	core.setResponses(replies);
 	const { id, name, ...rest } = core.getModel();
+	const models = [{ ...rest, id, name }, { ...rest, id: "vendor/other-35b", name: "Other", input: ["text", "image"] }];
 	const modelRuntime = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false });
-	modelRuntime.registerProvider("faux", { baseUrl: "https://faux.invalid", apiKey: "x", api: rest.api, models: [{ ...rest, id, name }] });
+	modelRuntime.registerProvider("faux", { baseUrl: "https://faux.invalid", apiKey: "x", api: rest.api, models });
 	const messages = [];
+	const details = [];
+	const chosen = [];
 	const delivered = Promise.withResolvers();
 	const commands = {};
 	const handlers = {};
 	const opened = new Map();
-	let tool;
+	const registered = {};
 	const modes = [];
-	const setup = async (_ctx, mode) => {
-		modes.push(mode);
-		return { model: modelRuntime.getModel("faux", id), modelRuntime, stream: core.streamSimple, tools };
-	};
+	const listed = models.map((model) => modelRuntime.getModel("faux", model.id));
+	const setup = (ids) => ({
+		models: () => listed.map((model, index) => ({ ...model, id: ids?.[index] ?? model.id })),
+		async start(_ctx, mode, model) {
+			modes.push(mode);
+			chosen.push(model.id);
+			return { modelRuntime, stream: core.streamSimple, tools };
+		},
+	});
 	const closeAll = registerSubagents(
 		{
 			on: (name, handler) => (handlers[name] = handler),
 			events: { on() {} },
-			registerTool: (definition) => (tool = definition),
+			registerTool: (definition) => (registered[definition.name] = definition),
 			registerCommand: (key, { handler }) => (commands[key] = handler),
 			sendMessage(message, options) {
 				messages.push(message.content);
+				details.push(message.details);
 				assert.deepEqual(options, { deliverAs: "steer", triggerTurn: true });
 				delivered.resolve(message.content);
 			},
 		},
-		{ pi: setup, claude: setup, agy: setup },
+		{ pi: setup(), claude: setup(["opus", "haiku"]), agy: setup(["gemini-helium"]) },
 		{
 			bindKeys() {},
 			update() {},
@@ -73,20 +82,23 @@ async function harness(replies, tools = []) {
 	const ctx = {
 		mode: "tui",
 		cwd: agentDir,
-		model: { id: "local" },
+		model: listed[0],
 		thinkingLevel: "off",
 		hasUI: false,
-		ui: { notify() {}, setWidget() {} },
+		ui: { notify() {}, setStatus() {} },
 	};
 	handlers.session_start({}, ctx);
 	return {
-		call: (params, signal) => tool.execute("id", { task: "review", ...params }, signal, undefined, ctx),
+		call: (params, signal) => registered.subagent.execute("id", { task: "review", ...params }, signal, undefined, ctx),
+		list: (params) => registered.subagent_models.execute("id", params, undefined, undefined, ctx),
 		tab: (key) => commands.tab(key, ctx),
 		close: (id) => commands.close(id, ctx),
 		ctx,
 		opened,
 		modes,
+		chosen,
 		messages,
+		details,
 		closeAll,
 		report: delivered.promise,
 	};
@@ -125,9 +137,29 @@ test("a delegated Pi child keeps its transcript and only has its provided tools"
 	assert.deepEqual(h.messages, []);
 });
 
-test.each(["claude", "agy"])("%s implementation requires explicit write access on every turn without a confirmation dialog", async (agent) => {
+test("a model is found by searching the list, and an unknown one starts nothing", async () => {
+	const h = await harness([answer("one"), answer("two"), answer("three")]);
+	const list = await h.list({ agent: "pi", search: "FAUX/.*35b.*images" });
+	assert.match(list.content[0].text, /^faux\/vendor\/other-35b \| Other \| \d+k context \| \$0\/\$0 \| images/);
+	assert.deepEqual(list.details, { agent: "pi", shown: 1, total: 2 });
+	assert.match((await h.list({ agent: "claude" })).content[0].text, /^opus \|.*subscription.*\nhaiku \|/);
+	assert.match((await h.list({ agent: "pi", search: "nothing" })).content[0].text, /None of 2 models/);
+
+	await assert.rejects(h.call({ agent: "pi", model: "other" }), /no model other.*subagent_models/);
+	await assert.rejects(h.call({ id: "a1", model: "haiku" }), /keeps its model/);
+	assert.deepEqual(h.chosen, []);
+
+	const result = await h.call({ agent: "pi", model: "faux/vendor/other-35b" });
+	assert.deepEqual(result.details, { id: "a1", agent: "pi", model: "faux/vendor/other-35b" });
+	assert.equal((await h.call({ agent: "claude" })).details.model, "opus");
+	await h.call({ agent: "claude", model: "haiku", background: true });
+	assert.match(await h.report, /^a3 \(Claude \(haiku\)\): review\n\nthree/);
+	assert.deepEqual(h.details, [{ id: "a3", agent: "claude", model: "haiku", failed: false }]);
+	assert.deepEqual(h.chosen, ["vendor/other-35b", "opus", "haiku"]);
+});
+
+test.each(["claude", "agy", "pi"])("%s implementation requires explicit write access on every turn without a confirmation dialog", async (agent) => {
 	const h = await harness([answer("review"), answer("implemented"), answer("verified")]);
-	await assert.rejects(h.call({ agent: "pi", write: true }), /Only Claude and Antigravity support write access/);
 	await h.call({ agent });
 	await assert.rejects(h.call({ id: "a1", write: true }), /read-only/);
 	await h.call({ agent, write: true, task: "implement", background: true });
@@ -160,17 +192,17 @@ test("stopping and VM teardown cancel the child and suppress late replies", asyn
 		const turns = [];
 		const pending = Promise.withResolvers();
 		const h = await harness([wait(pending, turns)]);
-		const widgets = new Map();
-		h.ctx.ui.setWidget = (key, value) => value ? widgets.set(key, value) : widgets.delete(key);
+		const statuses = new Map();
+		h.ctx.ui.setStatus = (key, value) => value ? statuses.set(key, value) : statuses.delete(key);
 		await h.call({ agent: "pi", background: true });
 		while (!turns.length) await tick();
-		assert.equal(widgets.size, 1);
+		assert.equal(statuses.size, 1);
 		await h[action]("a1");
 		assert.ok(turns[0].aborted);
 		pending.resolve("late");
 		await tick();
 		assert.deepEqual(h.messages, []);
-		assert.equal(widgets.size, 0);
+		assert.equal(statuses.size, 0);
 		await assert.rejects(h.call({ id: "a1" }), /Unknown conversation/);
 	}
 });
@@ -237,6 +269,23 @@ test("failures are delivered once without retry, and cancelled calls never launc
 	assert.equal(calls, 0);
 	await h.call(args);
 	assert.match(await h.report, /Failed: 503 overloaded/);
+	assert.equal(h.details[0].failed, true);
 	await tick();
 	assert.equal(calls, 1);
+});
+
+test("parallel jobs share one footer status and /tab opens the selected conversation", async () => {
+	const h = await harness([wait(Promise.withResolvers()), wait(Promise.withResolvers())]);
+	const statuses = new Map();
+	h.ctx.ui.setStatus = (key, value) => value ? statuses.set(key, value) : statuses.delete(key);
+	await h.call({ agent: "pi", background: true });
+	await h.call({ agent: "claude", background: true });
+	assert.deepEqual([...statuses.values()], ["2 subagents running · /tab"]);
+	h.ctx.ui.select = (_title, rows) => rows[2];
+	await h.tab("");
+	assert.ok(h.opened.has("a2"));
+	await h.close("a1");
+	assert.deepEqual([...statuses.values()], ["1 subagent running · /tab"]);
+	await h.closeAll();
+	assert.equal(statuses.size, 0);
 });

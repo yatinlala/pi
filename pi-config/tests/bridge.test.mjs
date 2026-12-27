@@ -1,7 +1,7 @@
-// Run with bun test scripts/gondolin/bridge.test.mjs
+// Run with bun test pi-config/tests/bridge.test.mjs
 import { test } from "bun:test";
 import assert from "node:assert/strict";
-import { createClaudeBridge } from "../../pi-config/extensions/gondolin/bridge.ts";
+import { createClaudeBridge } from "../extensions/gondolin/bridge.ts";
 
 const model = { id: "opus", provider: "claude-code", api: "claude-acp" };
 const text = (value) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } });
@@ -136,13 +136,48 @@ test("a warm conversation takes the first message, also after a reset", async ()
 test("API retries show in the status line until Claude continues", async () => {
 	const retry = { attempt: 2, max_retries: 10, retry_delay_ms: 1500, error_status: 529 };
 	const { bridge, ask } = harness((onUpdate) => {
-		onUpdate({ sessionUpdate: "api_retry", retry });
+		onUpdate({ sessionUpdate: "api_retry", sdk: retry });
 		onUpdate(text("ok"));
 	});
 	const shown = [];
 	bridge.watch({ on() {}, events: { emit: (name, value) => name === "working:notice" && shown.push(value) } });
 	assert.equal((await ask([user("a")])).content[0].text, "ok");
 	assert.deepEqual(shown, ["Claude API error 529. Retry 2 of 10 in 2 s", undefined]);
+});
+
+test("a turn reports its phases, background tasks and tokens, which become exact when a request ends", async () => {
+	const { bridge, ask, turns } = harness(
+		(onUpdate) => {
+			const sdk = (sessionUpdate, message) => onUpdate({ sessionUpdate, sdk: message });
+			sdk("status", { status: "requesting" });
+			onUpdate({ sessionUpdate: "usage_update", used: 1000 });
+			sdk("thinking_tokens", { estimated_tokens: 50, estimated_tokens_delta: 50 });
+			sdk("thinking_tokens", { estimated_tokens: 90, estimated_tokens_delta: 40 });
+			onUpdate(text("x".repeat(40)));
+			onUpdate({ sessionUpdate: "usage_update", used: 1080 });
+			onUpdate({ sessionUpdate: "usage_update", used: 1080 });
+			sdk("background_tasks_changed", { tasks: [{}] });
+			sdk("status", { status: "requesting" });
+			onUpdate({ sessionUpdate: "usage_update", used: 1500 });
+			onUpdate(text("abcd"));
+		},
+		(onUpdate) => {
+			onUpdate({ sessionUpdate: "status", sdk: { status: "requesting" } });
+			throw new Error("refused");
+		},
+		say("again"),
+	);
+	const reports = [];
+	bridge.watch({ on() {}, events: { emit: (name, value) => name === "working:progress" && reports.push(value) } });
+	const messages = [user("a")];
+	messages.push(await ask(messages), user("b"));
+	assert.deepEqual(reports.map(({ tokens }) => tokens), [0, 0, 50, 40, 10, -20, 0, 0, 0, 0, 1]);
+	assert.deepEqual(reports.flatMap(({ phase }) => phase ?? []), ["waiting", "thinking", "thinking", "waiting"]);
+	assert.deepEqual(reports.map(({ background }) => background), [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1]);
+	// A request alone does not mean that Claude kept the prompt.
+	assert.match((await ask(messages)).errorMessage, /refused\n.*restarts Claude/);
+	await ask(messages);
+	assert.deepEqual(turns.map(([conversation]) => conversation), [1, 1, 2]);
 });
 
 test("late arguments reach the call, and a message during a turn follows it", async () => {
@@ -152,6 +187,9 @@ test("late arguments reach the call, and a message during a turn follows it", as
 			onUpdate({ sessionUpdate: "tool_call", toolCallId: "r", status: "pending", rawInput: {}, _meta });
 			onUpdate({ sessionUpdate: "usage_update", used: 5 });
 			onUpdate({ sessionUpdate: "tool_call_update", toolCallId: "r", rawInput: { file_path: "/a" }, _meta });
+			const bash = { claudeCode: { toolName: "Bash" } };
+			onUpdate({ sessionUpdate: "tool_call", toolCallId: "b", status: "pending", rawInput: { timeout: 300_000 }, _meta: bash });
+			onUpdate({ sessionUpdate: "tool_call_update", toolCallId: "b", status: "completed", rawOutput: "", _meta: bash });
 			onUpdate({ sessionUpdate: "tool_call_update", toolCallId: "r", status: "completed", rawOutput: "file", _meta });
 			onUpdate(text("read it. "));
 		},

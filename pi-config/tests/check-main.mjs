@@ -1,5 +1,5 @@
 // Use Claude as the main model of the packaged Pi, with a real VM and a scripted ACP agent.
-// Run from the repository root: node scripts/gondolin/check-main.mjs [binary]. Requires tmux and the pi-dev:nix image.
+// Run from the repository root: node pi-config/tests/check-main.mjs [binary]. Requires tmux and the pi-dev:nix image.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -75,7 +75,7 @@ async function see(pattern) {
 try {
 	for (const path of [join(config, "extensions"), join(config, "build/claude"), project, cache, state])
 		await mkdir(path, { recursive: true });
-	for (const name of ["gondolin", "vim-editor.ts", "compact-tool-calls.ts", "transcript.ts", "working.ts", "usage.ts"])
+	for (const name of ["gondolin", "vim-editor.ts", "compact-tool-calls.ts", "transcript.ts", "working.ts", "send-now.ts", "usage.ts"])
 		await symlink(resolve("pi-config/extensions", name), join(config, "extensions", name));
 	// The scripted agent sends no API request, so this stands in for the headers of a reply.
 	const limits = { "anthropic-ratelimit-unified-5h-utilization": "0.12", "anthropic-ratelimit-unified-7d-utilization": "0.4" };

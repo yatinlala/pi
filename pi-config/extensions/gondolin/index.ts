@@ -8,8 +8,9 @@ import { agentDisks, buildAgentDisks } from "./agent-disks.ts";
 import { agyInstalled, agyModels, installAgy, openAgy } from "./agy.ts";
 import { createClaudeRunner } from "./claude.mjs";
 import { type Conversation, createClaudeBridge } from "./bridge.ts";
-import { readGuestFile, writeGuestFile } from "./files.ts";
-import { guestFind, guestGrep } from "./search.ts";
+import { writeGuestFile } from "./files.ts";
+import { guestGrepTool, guestOptions } from "./guest-tools.ts";
+import { GUEST_CONFIG, GUEST_PI, GUEST_WORKSPACE, isInsideHostPath, piConfigDir, toGuestPath } from "./paths.ts";
 import { registerSubagents } from "./subagents.ts";
 import { importClipboardFiles } from "./clipboard.ts";
 import { createIdlePool } from "./idle.mjs";
@@ -18,7 +19,6 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { type Api, type AssistantMessageEventStream, getCurrentSystemPrompt, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
 import {
-	type BashOperations,
 	createBashTool,
 	createEditTool,
 	createFindTool,
@@ -27,146 +27,17 @@ import {
 	createReadOnlyTools,
 	createReadTool,
 	createWriteTool,
-	type EditOperations,
-	type FindOperations,
 	getPackageDir,
-	type GrepToolInput,
-	type LsOperations,
-	type ReadOperations,
 	truncateHead,
-	type WriteOperations,
 } from "@earendil-works/pi-coding-agent";
-
-const GUEST_WORKSPACE = "/workspace";
-// Keep mount points outside the host-backed workspace to avoid creating
-// configuration directories in each project.
-const GUEST_CONFIG = "/pi-config";
-const GUEST_PI = "/opt/pi";
-
-function resolveConfigSource(): string | undefined {
-	const configDir = process.env.PI_CODING_AGENT_DIR;
-	if (!configDir) return undefined;
-	try {
-		// The config may contain relative symlinks into a dotfiles checkout.
-		// Mount their concrete parent so they remain usable inside the VM.
-		return path.dirname(fs.realpathSync(path.join(configDir, "extensions")));
-	} catch {
-		try {
-			return fs.realpathSync(configDir);
-		} catch {
-			return undefined;
-		}
-	}
-}
-
-function isInsideHostPath(root: string, value: string): boolean {
-	const relativePath = path.relative(root, value);
-	return relativePath === "" || (!relativePath.startsWith("..") && !path.isAbsolute(relativePath));
-}
-
-function toGuestPath(localCwd: string, inputPath: string): string {
-	const target = inputPath.trim().replace(/^@/, "");
-	const isHostPath = path.isAbsolute(target) && isInsideHostPath(localCwd, target);
-	return path.resolve(GUEST_WORKSPACE, isHostPath ? path.relative(localCwd, target) : target);
-}
-
-const imageTypes: Record<string, string | undefined> = {
-	".png": "image/png",
-	".jpg": "image/jpeg",
-	".jpeg": "image/jpeg",
-	".gif": "image/gif",
-	".webp": "image/webp",
-};
-
-function createGondolinReadOps(vm: VM, localCwd: string): ReadOperations {
-	return {
-		readFile: async (filePath) => Buffer.concat(await Array.fromAsync(readGuestFile(vm, toGuestPath(localCwd, filePath)))),
-		access: async (filePath) => {
-			await vm.fs.access(toGuestPath(localCwd, filePath));
-		},
-		detectImageMimeType: async (filePath) => imageTypes[path.extname(filePath.trim()).toLowerCase()],
-		createReadStream: (filePath, { signal }) => readGuestFile(vm, toGuestPath(localCwd, filePath), signal),
-	};
-}
-
-function createGondolinWriteOps(vm: VM, localCwd: string): WriteOperations {
-	return {
-		writeFile: (filePath, content) => writeGuestFile(vm, toGuestPath(localCwd, filePath), content),
-		mkdir: async (dirPath) => {
-			await vm.fs.mkdir(toGuestPath(localCwd, dirPath), { recursive: true });
-		},
-	};
-}
-
-function createGondolinEditOps(vm: VM, localCwd: string): EditOperations {
-	return { ...createGondolinReadOps(vm, localCwd), ...createGondolinWriteOps(vm, localCwd) };
-}
-
-const guestExists = (vm: VM, localCwd: string) => (filePath: string) =>
-	vm.fs.access(toGuestPath(localCwd, filePath)).then(
-		() => true,
-		() => false,
-	);
-
-function createGondolinLsOps(vm: VM, localCwd: string): LsOperations {
-	return {
-		exists: guestExists(vm, localCwd),
-		stat: async (filePath) => vm.fs.stat(toGuestPath(localCwd, filePath)),
-		readdir: async (dirPath) => vm.fs.listDir(toGuestPath(localCwd, dirPath)),
-	};
-}
-
-function createGondolinFindOps(vm: VM, localCwd: string): FindOperations {
-	return {
-		exists: guestExists(vm, localCwd),
-		glob: (pattern, cwd, { limit }) => guestFind(vm, toGuestPath(localCwd, cwd), pattern, limit),
-	};
-}
-
-function sanitizeEnv(env: NodeJS.ProcessEnv | undefined): Record<string, string> | undefined {
-	if (!env) return undefined;
-	const result: Record<string, string> = {};
-	// Pi supplies the entire host shell environment. Never pass credentials,
-	// desktop sockets or host toolchain settings through to the guest.
-	for (const key of ["PI_SESSION_ID", "PI_PROVIDER", "PI_MODEL", "PI_REASONING_LEVEL"]) {
-		const value = env[key];
-		if (typeof value === "string") result[key] = value;
-	}
-	return result;
-}
-
-function createGondolinBashOps(vm: VM, localCwd: string): BashOperations {
-	return {
-		exec: async (command, cwd, { onData, signal, timeout, env }) => {
-			const limit = timeout && timeout > 0 ? AbortSignal.timeout(Math.ceil(timeout * 1000)) : undefined;
-			const signals = [signal, limit].filter((item) => item !== undefined);
-			try {
-				signal?.throwIfAborted();
-				const proc = vm.exec(["/bin/bash", "-lc", command], {
-					cwd: toGuestPath(localCwd, cwd),
-					env: sanitizeEnv(env),
-					signal: AbortSignal.any(signals),
-					stdout: "pipe",
-					stderr: "pipe",
-				});
-				for await (const chunk of proc.output()) onData(chunk.data);
-				return { exitCode: (await proc).exitCode };
-			} catch (error) {
-				if (signal?.aborted) throw new Error("aborted");
-				if (limit?.aborted) throw new Error(`timeout:${timeout}`);
-				throw error;
-			}
-		},
-	};
-}
 
 export default function (pi: ExtensionAPI) {
 	const localCwd = process.cwd();
 	const pool = createIdlePool();
 	const claude = createClaudeRunner(pool);
-	const configSource = resolveConfigSource();
-	const claudeSource = configSource && path.join(configSource, "build/claude");
-	const claudeInstalled = claudeSource && fs.existsSync(path.join(claudeSource, "claude-agent-acp"));
+	const configSource = piConfigDir();
+	const claudeSource = path.join(configSource, "build/claude");
+	const claudeInstalled = fs.existsSync(path.join(claudeSource, "claude-agent-acp"));
 	const piSource = fs.realpathSync(getPackageDir());
 
 	// Deliberately runtime-only: reload/restart restores sandboxing.
@@ -188,13 +59,11 @@ export default function (pi: ExtensionAPI) {
 		const mounts = {
 			[GUEST_WORKSPACE]: new RealFSProvider(localCwd),
 			[GUEST_PI]: new ReadonlyProvider(new RealFSProvider(piSource)),
-			...(claudeSource && fs.existsSync(claudeSource) ? {
-				"/opt/claude": new ReadonlyProvider(new RealFSProvider(claudeSource)),
-			} : {}),
+			...(claudeInstalled ? { "/opt/claude": new ReadonlyProvider(new RealFSProvider(claudeSource)) } : {}),
 			...(agySource ? { "/opt/agy": new ReadonlyProvider(new RealFSProvider(agySource)) } : {}),
 			// Never unlock this mount for approval: parallel guest commands could
 			// otherwise mutate host-executed extensions during the write window.
-			...(configSource ? { [GUEST_CONFIG]: new ReadonlyProvider(new RealFSProvider(configSource)) } : {}),
+			[GUEST_CONFIG]: new ReadonlyProvider(new RealFSProvider(configSource)),
 		};
 		const agents = { ...(claudeInstalled ? { claude: claudeSource } : {}), ...(agySource ? { agy: agySource } : {}) };
 		storage ??= reserveDisk(localCwd);
@@ -304,71 +173,69 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	/** Options that make Pi's standard tools operate in the guest. */
-	const guestOptions = (guest: VM) => ({
-		read: { operations: createGondolinReadOps(guest, localCwd) },
-		write: { operations: createGondolinWriteOps(guest, localCwd) },
-		edit: { operations: createGondolinEditOps(guest, localCwd) },
-		bash: { operations: createGondolinBashOps(guest, localCwd) },
-		ls: { operations: createGondolinLsOps(guest, localCwd) },
-		find: { operations: createGondolinFindOps(guest, localCwd) },
-	});
-	/** Pi's grep operations cannot run ripgrep elsewhere, so this replaces the execution. */
-	const guestGrepTool = (guest: VM) => ({
-		...createGrepTool(GUEST_WORKSPACE),
-		execute: (_id: string, params: GrepToolInput, signal?: AbortSignal) =>
-			guestGrep(guest, toGuestPath(localCwd, params.path ?? "."), params, signal),
-	});
-
 	// Child sessions stay in this guest even with the parent's /vm off switch.
 	const guestSession = (guest: VM) => (child: ExtensionAPI) => {
 		child.on("input", (event, ctx) => importPastedFiles(event, ctx, async () => guest));
-		child.on("user_bash", () => ({ operations: createGondolinBashOps(guest, localCwd) }));
+		child.on("user_bash", () => guestOptions(guest, localCwd).bash);
 	};
 	const closeConversations = registerSubagents(pi, {
-		async pi(ctx) {
-			if (mains.has(ctx.model?.provider ?? "")) throw new Error("Select a Pi model first, or use claude or agy.");
-			const guest = await ensureVm(ctx);
-			return {
-				model: ctx.model!,
-				modelRuntime: ctx.modelRegistry.runtime,
-				stream: (model, context, options) => ctx.modelRegistry.streamSimple(model, context, options),
-				tools: createReadOnlyTools(GUEST_WORKSPACE, guestOptions(guest)).map((tool) => (tool.name === "grep" ? guestGrepTool(guest) : tool)),
-				guest: guestSession(guest),
-			};
+		pi: {
+			models: (ctx) => ctx.modelRegistry.getAvailable().filter((model) => !mains.has(model.provider)),
+			async start(ctx, mode, model) {
+				if (mains.has(model.provider)) throw new Error("Select a Pi model first, or use claude or agy.");
+				const guest = await ensureVm(ctx);
+				const options = guestOptions(guest, localCwd);
+				const tools = createReadOnlyTools(GUEST_WORKSPACE, options).map((tool) => (tool.name === "grep" ? guestGrepTool(guest, localCwd) : tool));
+				const write = mode === "implementation";
+				if (write) tools.push(createBashTool(GUEST_WORKSPACE, options.bash), createEditTool(GUEST_WORKSPACE, options.edit), createWriteTool(GUEST_WORKSPACE, options.write));
+				return {
+					systemPrompt: write ? `Complete the task in ${GUEST_WORKSPACE}. Verify your work and report concisely what you changed.\n\n${instructions}` : undefined,
+					modelRuntime: ctx.modelRegistry.runtime,
+					stream: (model, context, options) => ctx.modelRegistry.streamSimple(model, context, options),
+					tools,
+					guest: guestSession(guest),
+				};
+			},
 		},
-		async agy(ctx, mode) {
-			if (!agyInstalled) throw new Error("Install Antigravity (agy) on the host and restart Pi.");
-			const guest = await ensureVm(ctx);
-			const bridge = createClaudeBridge(() => openAgy(ensureVm, {
-				pool,
-				readOnly: mode === "delegated",
-				instructions: mode === "implementation" ? () => instructions : undefined,
-			}), "Antigravity");
-			if (mode === "interactive") void bridge.warm("gemini-helium");
-			const modelRuntime = ctx.modelRegistry.runtime;
-			return { ...bridge, model: modelRuntime.getModel("antigravity", "gemini-helium")!, modelRuntime, guest: guestSession(guest) };
+		agy: {
+			models(ctx) {
+				if (!agyInstalled) throw new Error("Install Antigravity (agy) on the host and restart Pi.");
+				return ctx.modelRegistry.getAll().filter((model) => model.provider === "antigravity");
+			},
+			async start(ctx, mode, model) {
+				const guest = await ensureVm(ctx);
+				const bridge = createClaudeBridge(() => openAgy(ensureVm, {
+					pool,
+					readOnly: mode === "delegated",
+					instructions: mode === "implementation" ? () => instructions : undefined,
+				}), "Antigravity");
+				if (mode === "interactive") void bridge.warm(model.id);
+				return { ...bridge, modelRuntime: ctx.modelRegistry.runtime, guest: guestSession(guest) };
+			},
 		},
-		async claude(ctx, mode) {
-			if (!claudeInstalled) {
-				throw new Error("Build Claude Code with node scripts/build-claude.mjs on the host and restart Pi.");
-			}
-			const guest = await ensureVm(ctx);
-			const modelRuntime = ctx.modelRegistry.runtime;
-			// Implementations use the same guest tools and project instructions as main.
-			const bridge = createClaudeBridge(mode === "implementation"
-				? openClaude("interactive", () => instructions)
-				: openClaude(mode));
-			if (mode === "interactive") void bridge.warm("opus");
-			return {
-				...bridge,
-				model: modelRuntime.getModel("claude-code", "opus")!,
-				modelRuntime,
-				guest(child) {
-					guestSession(guest)(child);
-					bridge.watch(child);
-				},
-			};
+		claude: {
+			models(ctx) {
+				if (!claudeInstalled) {
+					throw new Error("Build Claude Code with node scripts/build-claude.mjs on the host and restart Pi.");
+				}
+				return ctx.modelRegistry.getAll().filter((model) => model.provider === "claude-code");
+			},
+			async start(ctx, mode, model) {
+				const guest = await ensureVm(ctx);
+				// Implementations use the same guest tools and project instructions as main.
+				const bridge = createClaudeBridge(mode === "implementation"
+					? openClaude("interactive", () => instructions)
+					: openClaude(mode));
+				if (mode === "interactive") void bridge.warm(model.id);
+				return {
+					...bridge,
+					modelRuntime: ctx.modelRegistry.runtime,
+					guest(child) {
+						guestSession(guest)(child);
+						bridge.watch(child);
+					},
+				};
+			},
 		},
 	});
 
@@ -475,8 +342,7 @@ export default function (pi: ExtensionAPI) {
 	function warmMain(model: ExtensionContext["model"], ctx: ExtensionContext) {
 		const main = mains.get(model?.provider ?? "");
 		if (!main) return;
-		// During a turn, Pi's prompt has guest paths. Keep the text that the running process started with.
-		instructions ||= guestInstructions(ctx.getSystemPrompt());
+		instructions = guestInstructions(ctx.getSystemPrompt());
 		void main.warm(model!.id);
 	}
 
@@ -488,7 +354,7 @@ export default function (pi: ExtensionAPI) {
 			throw new Error("Claude token must be a private regular file owned by the host user.");
 		}
 		const realFile = fs.realpathSync(file);
-		if ([localCwd, piSource, configSource, "/nix/store"].some(root => root && isInsideHostPath(root, realFile))) {
+		if ([localCwd, piSource, configSource, "/nix/store"].some((root) => isInsideHostPath(root, realFile))) {
 			throw new Error("The Claude token file must be outside all guest mounts.");
 		}
 		const token = fs.readFileSync(file, "utf8").trim();
@@ -590,8 +456,7 @@ except DDGSException as error:
 					`Gondolin VM: ${activeVm.id}`,
 					`Host workspace: ${localCwd}`,
 					`Guest workspace: ${GUEST_WORKSPACE}`,
-					`Host config: ${configSource ?? "not mounted"}`,
-					`Guest config (read-only): ${configSource ? GUEST_CONFIG : "not mounted"}`,
+					`Pi config (read-only): ${configSource} -> ${GUEST_CONFIG}`,
 					`Pi package (read-only): ${piSource} -> ${GUEST_PI}`,
 					`Persistent disk: ${storage?.disk}`,
 					usage.stdout.trim(),
@@ -611,48 +476,31 @@ except DDGSException as error:
 			},
 		});
 	}
-	route(createReadTool(localCwd), (guest) => createReadTool(GUEST_WORKSPACE, guestOptions(guest).read));
-	route(createWriteTool(localCwd), (guest) => createWriteTool(GUEST_WORKSPACE, guestOptions(guest).write));
-	route(createEditTool(localCwd), (guest) => createEditTool(GUEST_WORKSPACE, guestOptions(guest).edit));
-	route(createBashTool(localCwd), (guest) => createBashTool(GUEST_WORKSPACE, guestOptions(guest).bash));
-	route(createLsTool(localCwd), (guest) => createLsTool(GUEST_WORKSPACE, guestOptions(guest).ls));
-	route(createFindTool(localCwd), (guest) => createFindTool(GUEST_WORKSPACE, guestOptions(guest).find));
-	route(createGrepTool(localCwd), guestGrepTool);
+	route(createReadTool(localCwd), (guest) => createReadTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).read));
+	route(createWriteTool(localCwd), (guest) => createWriteTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).write));
+	route(createEditTool(localCwd), (guest) => createEditTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).edit));
+	route(createBashTool(localCwd), (guest) => createBashTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).bash));
+	route(createLsTool(localCwd), (guest) => createLsTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).ls));
+	route(createFindTool(localCwd), (guest) => createFindTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).find));
+	route(createGrepTool(localCwd), (guest) => guestGrepTool(guest, localCwd));
 
 	pi.on("user_bash", async (_event, ctx) => {
 		if (!sandboxEnabled) return;
-		const activeVm = await ensureVm(ctx);
-		return { operations: createGondolinBashOps(activeVm, localCwd) };
+		return guestOptions(await ensureVm(ctx), localCwd).bash;
 	});
 
-	pi.on("before_agent_start", async (event, ctx) => {
+	pi.on("before_agent_start", async ({ systemPromptOptions: prompt }, ctx) => {
 		if (!sandboxEnabled) {
-			return {
-				systemPrompt: `${event.systemPrompt}\n\nSandbox mode: DISABLED by the user via /vm off. Standard bash/read/write/edit/ls/find/grep tools execute directly on the host with host user permissions, without per-command approval. User ! commands also run on the host. Current working directory: ${localCwd}. Use host paths, not /workspace, /pi-config, or /opt/pi guest aliases. Host Pi configuration: ${configSource ?? "not resolved"}. Installed Pi package: ${piSource}. host_bash remains separately approval-gated; use ordinary bash in this mode. /vm on restores VM routing.`,
-			};
+			prompt.sections.sandbox = `Sandbox mode: DISABLED by the user via /vm off. Standard bash/read/write/edit/ls/find/grep tools execute directly on the host with host user permissions, without per-command approval. User ! commands also run on the host. Use host paths, not ${GUEST_WORKSPACE}, ${GUEST_CONFIG}, or ${GUEST_PI} guest aliases. Host Pi configuration: ${configSource}. Installed Pi package: ${piSource}. host_bash remains separately approval-gated; use ordinary bash in this mode. /vm on restores VM routing.`;
+			return;
 		}
 		await ensureVm(ctx);
-		const localLine = `Current working directory: ${localCwd}`;
-		const guestLine = `Current working directory: ${GUEST_WORKSPACE} (Gondolin VM; host workspace mounted from ${localCwd})`;
-		const systemPrompt = event.systemPrompt.includes(localLine)
-			? event.systemPrompt.replace(localLine, guestLine)
-			: `${event.systemPrompt}\n\n${guestLine}`;
-		// Rewrite only advertised skill locations, not the host paths Pi uses to load skills.
-		const escapeXml = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
-		const skillLocations = new Map<string, string>();
-		for (const { filePath } of event.systemPromptOptions.skills ?? []) {
-			if (isInsideHostPath(localCwd, filePath)) {
-				skillLocations.set(escapeXml(filePath), escapeXml(toGuestPath(localCwd, filePath)));
-			} else if (configSource && isInsideHostPath(configSource, filePath)) {
-				skillLocations.set(escapeXml(filePath), escapeXml(path.join(GUEST_CONFIG, path.relative(configSource, filePath))));
-			}
+		prompt.cwd = `${GUEST_WORKSPACE} (Gondolin VM; host workspace mounted from ${localCwd})`;
+		// These are copies. Pi still loads the skills from their host paths.
+		for (const skill of prompt.skills) {
+			if (isInsideHostPath(localCwd, skill.filePath)) skill.filePath = toGuestPath(localCwd, skill.filePath);
+			else if (isInsideHostPath(configSource, skill.filePath)) skill.filePath = path.join(GUEST_CONFIG, path.relative(configSource, skill.filePath));
 		}
-		const guestPrompt = systemPrompt.replace(/<location>([^<]*)<\/location>/g, (tag, location: string) => {
-			const guestLocation = skillLocations.get(location);
-			return guestLocation ? `<location>${guestLocation}</location>` : tag;
-		});
-		return {
-			systemPrompt: `${guestPrompt.replaceAll(piSource, GUEST_PI)}\n\nYou run as pi with passwordless guest sudo (sudo apk add), Nix flakes and nix-direnv. Inspect .envrc and its dependencies before direnv allow. Approved environments load automatically in login shells. /nix has the host's packages; packages you add there last until the guest restarts, so nix-collect-garbage is unnecessary. /cache (XDG_CACHE_HOME) persists per project. Install test tools in the guest. For host deployment, verify the packaged build, not just the development shell. Run desktop --help for isolated Hyprland GUI testing, screenshots and input. ${GUEST_CONFIG} is read-only. Sandbox writes cannot be approved or bypassed. Prefer host_edit for edits to existing host files, including Pi config files. Use host_bash when a shell command is a better fit, targeting the host path explicitly. Both require user approval for every invocation. Never make the mount writable. Host config mount source: ${configSource ?? "not mounted"}.`,
-		};
+		prompt.sections.sandbox = `You run as pi with passwordless guest sudo (sudo apk add), Nix flakes and nix-direnv. Inspect .envrc and its dependencies before direnv allow. Approved environments load automatically in login shells. /nix has the host's packages; packages you add there last until the guest restarts, so nix-collect-garbage is unnecessary. /cache (XDG_CACHE_HOME) persists per project. Install test tools in the guest. For host deployment, verify the packaged build, not just the development shell. Run desktop --help for isolated Hyprland GUI testing, screenshots and input. Pi's package and docs, ${piSource} on the host, are at ${GUEST_PI}. The host's Pi config, ${configSource}, is at ${GUEST_CONFIG}. Both are read-only. Sandbox writes cannot be approved or bypassed. Prefer host_edit for edits to existing host files, including Pi config files. Use host_bash when a shell command is a better fit, targeting the host path explicitly. Both require user approval for every invocation. Never make the mount writable.`;
 	});
 }

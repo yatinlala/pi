@@ -1,4 +1,4 @@
-// Linux host: node tests/gondolin-host-store.mjs. Requires the pi-dev:nix image and Nix.
+// Linux host: node pi-config/tests/check-host-store.mjs. Requires the pi-dev:nix image and Nix.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';

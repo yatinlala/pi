@@ -36,11 +36,32 @@ export type AcpUpdate = {
 	diff?: string;
 	content?: { type?: string; text?: string };
 	used?: number;
-	/** Claude waits before it repeats a failed API request. */
-	retry?: { attempt?: number; max_retries?: number; retry_delay_ms?: number; error_status?: number | null };
+	/** Claude Code's own message, whose subtype is `sessionUpdate`. */
+	sdk?: {
+		/** `api_retry`: Claude waits before it repeats a failed API request. */
+		attempt?: number;
+		max_retries?: number;
+		retry_delay_ms?: number;
+		error_status?: number | null;
+		/** `status` */
+		status?: string | null;
+		/** `thinking_tokens`: hidden thinking since the last message. */
+		estimated_tokens_delta?: number;
+		/** `background_tasks_changed`: all that run now. */
+		tasks?: unknown[];
+	};
 	_meta?: {
 		claudeCode?: { toolName?: string; parentToolUseId?: string; toolResponse?: { structuredPatch?: Hunk[] } };
 	};
+};
+/** What the status line shows of a running turn, which Pi's own events do not tell. */
+export type Progress = {
+	/** A new activity. */
+	phase?: "thinking" | "waiting";
+	/** Tokens that the model wrote since the last report, if the agent counts them. Negative if an estimate was too high. */
+	tokens?: number;
+	/** Commands and subagents in the background. */
+	background: number;
 };
 /** One Claude conversation. */
 export type Conversation = {
@@ -152,10 +173,13 @@ export function createClaudeBridge(open: () => Conversation, agent = "Claude") {
 		// Cancel the view at once. The guest process may take a moment to stop.
 		const cancel = () => end(signal.reason);
 		signal.addEventListener("abort", cancel, { once: true });
+		const measure = createMeter();
 		previous = conversation
 			.prompt(prompt, model.id, signal, (update) => {
+				events?.emit("working:progress", measure(update));
+				if (update.sdk && update.sessionUpdate !== "api_retry") return;
 				delivered = true;
-				showRetry(update.retry);
+				showRetry(update.sdk);
 				if (track(current.calls, update)) push(update);
 			}, thinking)
 			.then(
@@ -175,7 +199,7 @@ export function createClaudeBridge(open: () => Conversation, agent = "Claude") {
 	}
 
 	let retrying = false;
-	function showRetry(retry?: AcpUpdate["retry"]) {
+	function showRetry(retry?: AcpUpdate["sdk"]) {
 		if (!retry && !retrying) return;
 		retrying = retry !== undefined;
 		events?.emit(
@@ -346,12 +370,46 @@ export function createClaudeBridge(open: () => Conversation, agent = "Claude") {
 			if (seen === undefined && used) await renew();
 			await conversation.warm(model).catch(() => {});
 		},
-		/** Show API retries in the status line of this session, which working.ts draws. */
+		/** Show progress and API retries in the status line of this session, which working.ts draws. */
 		watch(pi: ExtensionAPI) {
 			pi.on("session_tree", renew);
 			pi.on("session_compact", renew);
 			events = pi.events;
 		},
+	};
+}
+
+/** Follow one turn's updates. Claude reports the tokens of each request at its end, so until then they are an estimate. */
+function createMeter() {
+	/** Tokens of the running request. */
+	let current = 0;
+	/** The used context at the start of the running request. */
+	let start: number | undefined;
+	/** Only Claude tells when a request starts. */
+	let counts = false;
+	let reported = 0;
+	let background = 0;
+	return ({ sessionUpdate, sdk, used, content, _meta }: AcpUpdate): Progress => {
+		let phase: Progress["phase"];
+		if (sessionUpdate === "status" && sdk?.status === "requesting") {
+			phase = "waiting";
+			counts = true;
+			reported = current = 0;
+			start = undefined;
+		} else if (sessionUpdate === "thinking_tokens") {
+			phase = "thinking";
+			current += sdk?.estimated_tokens_delta ?? 0;
+		} else if (sessionUpdate === "background_tasks_changed") {
+			background = sdk?.tasks?.length ?? 0;
+		} else if (sessionUpdate === "agent_message_chunk" && !_meta?.claudeCode?.parentToolUseId) {
+			current += (content?.text?.length ?? 0) / 4;
+		} else if (sessionUpdate === "usage_update" && used !== undefined) {
+			if (start !== undefined && used > start) current = used - start;
+			start ??= used;
+		}
+		const tokens = counts ? current - reported : undefined;
+		reported = current;
+		return { phase, tokens, background };
 	};
 }
 
@@ -385,6 +443,8 @@ function track(calls: Map<string, Call>, update: AcpUpdate): boolean {
 	if (!call) return true;
 	// Arguments can still arrive after Pi drew the card. The card keeps this object.
 	Object.assign(call.args, update.rawInput);
+	// Pi's bash tool has seconds.
+	if (call.name === "claude_bash" && typeof update.rawInput?.timeout === "number") call.args.timeout = update.rawInput.timeout / 1000;
 	if (call.name === "claude") Object.assign(call.args, { tool: call.args.tool ?? tool, title: update.title ?? call.args.title ?? "" });
 	if (update.diff) call.diff = update.diff;
 	const patch = claude?.toolResponse?.structuredPatch;

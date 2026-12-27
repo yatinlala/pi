@@ -1,4 +1,4 @@
-// Linux host: node tests/gondolin-vm.mjs. Requires the pi-dev:nix image.
+// Linux host: node pi-config/tests/check-vm.mjs. Requires the pi-dev:nix image.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

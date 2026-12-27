@@ -13,7 +13,8 @@ import { startAcp } from "./acp.mjs";
 import type { AcpUpdate, Conversation } from "./bridge.ts";
 import { allowGuestTool } from "./claude.mjs";
 import { writeGuestFile } from "./files.ts";
-import { createIdlePool } from "./idle.mjs";
+import { createAgentProcess, createIdlePool } from "./idle.mjs";
+import { STORAGE } from "./machine.ts";
 
 const BINARY = path.join(os.homedir(), ".local/bin/agy");
 const LOGIN = path.join(os.homedir(), ".local/state/pi/agy");
@@ -39,7 +40,7 @@ export async function agyLimits() {
 /** A directory to mount at /opt/agy, with agy and the glibc that it needs in the Alpine guest. Undefined without agy. */
 export function installAgy(): string | undefined {
 	if (!agyInstalled) return undefined;
-	const dir = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "pi-gondolin/agy");
+	const dir = path.join(STORAGE, "agy");
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const libraries = ["ld-linux-x86-64.so.2", "libc.so.6", "libm.so.6", "libresolv.so.2", "libpthread.so.0", "libdl.so.2", "librt.so.1"];
 	// Copies only newer files, and never writes into one that another guest runs.
@@ -71,28 +72,7 @@ type Options = {
 export function openAgy(ensureVm: () => Promise<VM>, { readOnly = false, instructions = () => "", pool = createIdlePool(), login = LOGIN, env = [] }: Options = {}): Conversation {
 	// Its login, rules and history.
 	const home = `/tmp/agy-${randomBytes(16).toString("hex")}`;
-	let live: { agent: ReturnType<typeof startAcp>; rules: string } | undefined;
-	/** The session to resume, once it has a turn. */
-	let session: string | undefined;
-	let turns = 0;
-	/** Starts and stops, one at a time: a prompt can arrive while `warm` still starts the process. */
-	let queue: Promise<unknown> = Promise.resolve();
-	function start() {
-		const started = queue.then(launch, launch);
-		queue = started;
-		return started;
-	}
-	function stop() {
-		const halt = async () => live?.agent.stop();
-		const stopped = queue.then(halt, halt);
-		queue = stopped;
-		return stopped;
-	}
-	async function launch() {
-		const rules = instructions();
-		if (live?.agent.alive && live.rules === rules) return live.agent;
-		await live?.agent.stop();
-		if (!agyInstalled) throw new Error(`Install Antigravity at ${BINARY} and restart Pi.`);
+	const agent = createAgentProcess(pool, async (session: string | undefined, rules: string) => {
 		if (!fs.existsSync(path.join(login, ".gemini"))) throw new Error(signIn);
 		const vm = await ensureVm();
 		if (!session) {
@@ -102,9 +82,8 @@ export function openAgy(ensureVm: () => Promise<VM>, { readOnly = false, instruc
 		}
 		await writeGuestFile(vm, `${home}/GEMINI.md`, rules);
 		const argv = ["/usr/bin/env", ...env, ...(readOnly ? READ_ONLY : []), ...AGY, home];
-		live = { rules, agent: startAcp(vm, argv, { resume: session, metadata: undefined, permission: allowGuestTool }) };
-		return live.agent;
-	}
+		return startAcp(vm, argv, { resume: session, metadata: undefined, permission: allowGuestTool });
+	});
 	return {
 		async prompt(blocks, model, signal, onUpdate, thinking) {
 			// agy sends a failed model request as a warning in an answer, and then ends the turn normally.
@@ -119,10 +98,8 @@ export function openAgy(ensureVm: () => Promise<VM>, { readOnly = false, instruc
 				if (textOf(update)?.startsWith("\n⚠ ")) warning = update;
 				else onUpdate(describe(update));
 			}
-			turns++;
-			pool.remove(stop);
 			try {
-				const run = async () => (await start()).prompt(blocks, signal, show, { model, thought_level: thinking });
+				const run = () => agent.run([instructions()], (process: ReturnType<typeof startAcp>) => process.prompt(blocks, signal, show, { model, thought_level: thinking }));
 				await run().catch(async (error) => {
 					// agy could not fetch its models. It has not received the prompt yet, so a new process can.
 					if (signal.aborted || !/Unknown model ID/.test(error.message)) throw error;
@@ -132,21 +109,11 @@ export function openAgy(ensureVm: () => Promise<VM>, { readOnly = false, instruc
 			} catch (error) {
 				if (signal.aborted || !(error instanceof Error) || !/authentication required|not signed in/i.test(error.message)) throw error;
 				throw new Error(`${error.message}\n${signIn}`);
-			} finally {
-				turns--;
-				session = live?.agent.sessionId;
-				if (!turns && live?.agent.alive) pool.add(stop);
 			}
 			if (warning) throw new Error(textOf(warning)!.trim());
 		},
-		async warm() {
-			(await start()).warm();
-			if (!turns) pool.add(stop);
-		},
-		async close() {
-			pool.remove(stop);
-			await stop();
-		},
+		warm: () => agent.warm([instructions()]),
+		close: agent.close,
 	};
 }
 

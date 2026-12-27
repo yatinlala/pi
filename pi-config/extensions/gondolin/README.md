@@ -6,8 +6,8 @@ util-linux, curl, uv and Node. From this directory:
 ```sh
 npm ci --ignore-scripts
 npm run build
-node ../../tests/gondolin-vm.mjs
-node ../../tests/gondolin-host-store.mjs
+node ../../tests/check-vm.mjs
+node ../../tests/check-host-store.mjs
 ```
 
 Claude and agy are programs of several hundred megabytes, which start slowly from a mounted host directory. So Pi
@@ -44,23 +44,29 @@ up. Supply either `agent` or `id`. A busy conversation cannot accept another tur
 `/tab` lists conversations. `/tab a1` opens one in a tab, also during its turn, where the
 `app.interrupt` key cancels the turn. `/close a1` stops and discards it. Start independent
 background reviews in
-separate calls to run them concurrently. The TUI previews recent text, thinking
-when available, and tool activity. Only the answer is returned to the parent.
+separate calls to run them concurrently. The footer shows the number running. Use `/tab` to select a conversation and inspect its progress. Only the answer is returned to the parent.
+
+Name another model in your own words, for example "review this with Claude Haiku" or "use the
+newest Qwen 35B from OpenRouter". Pi searches the list with `subagent_models` and passes the exact ID as
+`model`: `subagent({ agent: "pi", model: "openrouter/qwen/qwen4-35b-a3b", task: "Review ..." })`.
+Without `model`, Claude uses Opus, `agy` uses Gemini Helium and Pi uses the current model. A conversation keeps
+its model. Pi models need a provider that you are signed in to.
 
 Delegation is read-only by default. To delegate implementation explicitly, ask Pi to use
 `subagent({ agent: "claude", write: true, background: true, task: "Implement ..." })`.
-`write: true` allows Claude or `agy` to run guest commands and change host workspace files
+`write: true` allows the agent to run guest commands and change host workspace files
 without further prompts. Claude gets the project's instructions and the
-same guest tools as an interactive Claude tab.
+same guest tools as an interactive Claude tab. Pi gets the project's instructions and also `bash`, `edit` and `write`.
+A Pi conversation is not compacted or retried, so a task that fills the model's context or meets a provider error fails.
 Use `write: true` again for each delegated follow-up. Read-only conversations cannot
-be upgraded, and Pi subagents are always read-only.
+be upgraded.
 
 ### Antigravity (agy)
 
 The installed `~/.local/bin/agy` works like Claude Code, with your Google subscription: as a
 subagent, with `write: true` for implementation, in a tab with `/tab agy`, and as the main model
 (`antigravity` in the model selector). It follows Pi's thinking level, from low to xhigh.
-Subagents and tabs use Gemini Helium. The models are listed in
+Tabs use Gemini Helium, and subagents too by default. The models are listed in
 `agyModels` in `agy.ts`; `agy models` shows what your subscription has. With an Antigravity main model, `usage.ts` shows
 the 5-hour and weekly usage in the footer. It asks `agy usage` on the host after each turn.
 
@@ -80,7 +86,7 @@ Claude's, the login itself is copied into the guest when agy first runs. From th
 guest stops, every agent and project command there can read it, and the guest's network is open.
 Each conversation has its own copy of the login, settings and history, until the guest stops.
 
-`bun scripts/gondolin/check-agy.mjs` tests it with a fake API and no login.
+`bun pi-config/tests/check-agy.mjs` tests it with a fake API and no login.
 
 ### Claude as the main model
 
@@ -114,6 +120,7 @@ TUI mode (`/settings`).
 | `/tab main` | Return to main. The tab keeps running. |
 | `/close` | Stop and discard this tab's conversation. `/close a1` does it from anywhere. |
 | `app.interrupt` key | Interrupt the turn, as in main |
+| Ctrl+Enter | Interrupt the turn and send the draft now, with all queued messages. Works in main and with every model. |
 | `/quit` | Exit Pi with all tabs |
 
 Conversations last until `/close`, VM stop or reset, `/reload` or exit.
@@ -124,12 +131,12 @@ without asking; workspace edits change host files. Each turn starts in the
 project's approved direnv environment, as Pi's bash tool does. Pi only displays the calls.
 `!` commands in a tab also run in the guest. Host access, plan mode, project
 settings, hooks and external MCP servers are disabled. A message sent during a
-Claude turn reaches Claude when that turn ends. A turn ends after one hour at most.
+Claude turn reaches Claude when that turn ends, or at once with Ctrl+Enter. A turn ends after one hour at most.
 Interactive conversations are user-only: the model cannot send to them.
 Delegated conversations retain their access in a tab. `Claude (write)` marks an implementation
 tab. Later delegated turns include the tab's messages.
 
-Pi uses the current model and thinking level with a fresh transcript and only
+Pi uses the current thinking level and, by default, the current model, with a fresh transcript and, without `write: true`, only
 `read`, `ls`, `find` and `grep` in the guest, even with `/vm off`. The model
 provider runs on the host; the guest receives no provider credentials.
 
@@ -165,7 +172,10 @@ Selecting a Claude model starts it early, before the first message. It survives 
 Claude confirms within 1.5 seconds. Another model or system prompt, or a failure
 starts a new process with a new placeholder. It reloads the transcript from the conversation's temporary guest home.
 `transcript.ts` and `working.ts` make all models look the same: hidden thinking has no label, links to `/workspace` open the host file,
-and the status line shows the current activity and the elapsed time. API retries show there too.
+and the status line shows what happens, for example `Running a command (2m 10s of 5m) · 6m 05s · ↓ 2.3k tokens`:
+the activity with its own time and the command's timeout, the time of the whole turn, and what the model wrote.
+Claude's hidden thinking counts too. `no data for 40s` means that nothing at all arrived from the model.
+API retries and Claude's background commands show there too.
 
 Each API reply reports the subscription's 5-hour and weekly usage. `usage.ts` shows it in the footer,
 from the first reply on.
@@ -174,7 +184,7 @@ The host offers no ACP filesystem or terminal services. No guest login or runtim
 Keep the token outside all guest mounts. During a turn other guest processes
 could use its temporary placeholder to consume subscription usage. The host
 substitutes the token only for HTTPS Messages requests. Remove the host file
-to disable future calls. Run `bun scripts/check-gondolin-claude.mjs` from the
+to disable future calls. Run `bun pi-config/tests/check-claude.mjs` from the
 repository root to test the CLI in a fresh VM with a dummy token and local reply.
 
 ## Nix packages

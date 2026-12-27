@@ -52,3 +52,13 @@ itself. With `--no-disk-code`, any edit needs a rebuild.
 
 The Gondolin vendored VFS modules are explicit entry points because its runtime
 loader rewrites require paths.
+
+## Tests
+
+`pi-config/tests/*.test.mjs` run anywhere after a build, each in its own process:
+
+```sh
+for test in pi-config/tests/*.test.mjs; do bun test "./$test" || break; done
+```
+
+`check-*.mjs` test the built binary or a real VM on the host. Their first lines state what they need.

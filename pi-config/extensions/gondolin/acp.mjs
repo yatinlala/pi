@@ -62,7 +62,6 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 		bytes += Buffer.byteLength(line);
 		if (bytes > MAX_TURN_BYTES) throw new Error("ACP output exceeded 64 MiB");
 		const message = JSON.parse(line);
-		if (message.jsonrpc !== "2.0") throw new Error("Invalid ACP response");
 		const { id, method, params, error, result } = message;
 		if (!method) {
 			const reply = replies.get(id);
@@ -74,8 +73,7 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 			send({ id, ...answer(method, params) }).catch(fail);
 		} else if (turn && params?.sessionId === sessionId) {
 			if (method === "session/update") turn.onUpdate(params.update);
-			if (method === "_claude/sdkMessage" && params.message?.subtype === "api_retry")
-				turn.onUpdate({ sessionUpdate: "api_retry", retry: params.message });
+			if (method === "_claude/sdkMessage") turn.onUpdate({ sessionUpdate: params.message.subtype, sdk: params.message });
 		}
 	}
 	function answer(method, params) {
@@ -95,13 +93,9 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 		const options = { cwd: "/workspace", mcpServers: [], _meta: metadata };
 		if (resume) {
 			const method = capabilities?.sessionCapabilities?.resume ? "session/resume" : "session/load";
-			if (method === "session/load" && !capabilities?.loadSession)
-				throw new Error("This ACP agent cannot resume conversations");
 			await request(method, { ...options, sessionId });
 		} else {
-			const created = await request("session/new", options);
-			if (typeof created?.sessionId !== "string" || !created.sessionId) throw new Error("Missing ACP session ID");
-			sessionId = created.sessionId;
+			({ sessionId } = await request("session/new", options));
 		}
 		// The adapter otherwise starts in auto mode even with the SDK permissionMode option.
 		if (permission) await request("session/set_mode", { sessionId, modeId: "default" });
@@ -131,7 +125,7 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 		warm() {
 			open().catch(fail);
 		},
-		/** Run one turn. `onUpdate` receives its raw updates and API retries. `config` has values for the agent's own options, such as its model. */
+		/** Run one turn. `onUpdate` receives its raw updates and the messages that Claude was asked to add. `config` has values for the agent's own options, such as its model. */
 		async prompt(prompt, signal, onUpdate, config = {}) {
 			signal.throwIfAborted();
 			const cancelled = Promise.withResolvers();

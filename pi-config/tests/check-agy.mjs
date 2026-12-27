@@ -1,14 +1,14 @@
-// Linux host: bun scripts/gondolin/check-agy.mjs. Runs the installed agy in the guest with a fake Gemini API and no login.
+// Linux host: bun pi-config/tests/check-agy.mjs. Runs the installed agy in the guest with a fake Gemini API and no login.
 // Requires a Pi build and the pi-dev:nix image.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installAgy, openAgy } from "../../pi-config/extensions/gondolin/agy.ts";
-import { createClaudeBridge } from "../../pi-config/extensions/gondolin/bridge.ts";
-import { boot } from "../../pi-config/extensions/gondolin/machine.ts";
-import { ReadonlyProvider, RealFSProvider } from "../../pi-config/extensions/gondolin/node_modules/@earendil-works/gondolin/dist/src/index.js";
+import { installAgy, openAgy } from "../extensions/gondolin/agy.ts";
+import { createClaudeBridge } from "../extensions/gondolin/bridge.ts";
+import { boot } from "../extensions/gondolin/machine.ts";
+import { ReadonlyProvider, RealFSProvider } from "../extensions/gondolin/node_modules/@earendil-works/gondolin/dist/src/index.js";
 
 const root = await mkdtemp(join(tmpdir(), "pi-agy-"));
 const project = join(root, "project");

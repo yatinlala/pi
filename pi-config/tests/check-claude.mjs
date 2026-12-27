@@ -1,4 +1,4 @@
-// Linux host: bun scripts/check-gondolin-claude.mjs. Requires a Pi build and the pi-dev:nix image.
+// Linux host: bun pi-config/tests/check-claude.mjs. Requires a Pi build and the pi-dev:nix image.
 import assert from "node:assert/strict";
 import { readFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -9,10 +9,10 @@ import {
 	RealFSProvider,
 	ReadonlyProvider,
 	VM,
-} from "../pi-config/extensions/gondolin/node_modules/@earendil-works/gondolin/dist/src/index.js";
-import { createClaudeBridge } from "../pi-config/extensions/gondolin/bridge.ts";
-import { createClaudeRunner } from "../pi-config/extensions/gondolin/claude.mjs";
-import { createRuntime } from "../pi-config/extensions/gondolin/subagents.ts";
+} from "../extensions/gondolin/node_modules/@earendil-works/gondolin/dist/src/index.js";
+import { createClaudeBridge } from "../extensions/gondolin/bridge.ts";
+import { createClaudeRunner } from "../extensions/gondolin/claude.mjs";
+import { createRuntime } from "../extensions/gondolin/subagents.ts";
 
 const runner = createClaudeRunner();
 const token = "dummy-not-a-credential";
@@ -143,8 +143,8 @@ async function open(vm, mode) {
 			});
 		return { prompt, close };
 	});
-	const setup = { ...bridge, model: modelRuntime.getModel("claude-code", "opus"), modelRuntime };
-	return createRuntime(workspace, "medium", setup, () => {});
+	const setup = { ...bridge, modelRuntime };
+	return createRuntime(workspace, "medium", modelRuntime.getModel("claude-code", "opus"), setup, () => {});
 }
 
 async function ask({ session }, text) {

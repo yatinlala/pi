@@ -1,10 +1,11 @@
-// Run with bun test scripts/gondolin/index.test.mjs after building pi-coding-agent. The VM is replaced by a stand-in.
+// Run with bun test pi-config/tests/index.test.mjs after building pi-coding-agent. The VM is replaced by a stand-in.
 import { afterAll, mock, spyOn, test } from "bun:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
+import { createFauxCore, fauxAssistantMessage, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import {
 	createAgentSessionFromServices,
 	createAgentSessionServices,
@@ -70,7 +71,7 @@ const vm = {
 		};
 	},
 };
-const extension = resolve(import.meta.dirname, "../../pi-config/extensions/gondolin");
+const extension = resolve(import.meta.dirname, "../extensions/gondolin");
 mock.module(join(extension, "machine.ts"), () => ({
 	boot: async () => vm,
 	reserveDisk: () => ({ disk: "", release() {} }),
@@ -83,6 +84,8 @@ spyOn(os, "homedir").mockReturnValue(root);
 mkdirSync(join(root, ".local/state/pi"), { recursive: true });
 writeFileSync(join(root, ".local/state/pi/claude-token"), "sk-ant-oat-dummy", { mode: 0o600 });
 process.chdir(project);
+mkdirSync(join(agentDir, "skills/probe"), { recursive: true });
+writeFileSync(join(agentDir, "skills/probe/SKILL.md"), "---\nname: probe\ndescription: Probe\n---\n");
 const { default: gondolin } = await import(join(extension, "index.ts"));
 
 async function until(done) {
@@ -116,6 +119,48 @@ test("Claude starts early with the complete instructions, and the first turn use
 		assert.equal(session.messages.at(-1).errorMessage, undefined);
 		assert.equal(prompts, 1);
 		assert.equal(appended.length, 1, "different instructions would restart Claude");
+	} finally {
+		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+		session.dispose();
+	}
+});
+
+test("the prompt has guest paths until /vm off", async () => {
+	const core = createFauxCore({});
+	const modelRuntime = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false });
+	const { api, id, ...model } = core.getModel();
+	modelRuntime.registerProvider("faux", { baseUrl: "https://faux.invalid", apiKey: "x", api, streamSimple: core.streamSimple, models: [{ ...model, id }] });
+	const services = await createAgentSessionServices({
+		cwd: project,
+		agentDir,
+		modelRuntime,
+		settingsManager: SettingsManager.inMemory(),
+		resourceLoaderOptions: { noExtensions: true, extensionFactories: [gondolin] },
+	});
+	const { session } = await createAgentSessionFromServices({
+		services,
+		sessionManager: SessionManager.inMemory(project),
+		model: modelRuntime.getModel("faux", id),
+	});
+	const sent = [];
+	const reply = ({ messages }) => {
+		sent.push(getCurrentSystemPrompt(messages));
+		return fauxAssistantMessage("ok");
+	};
+	core.setResponses([reply, reply]);
+	try {
+		await session.bindExtensions({ uiContext: ui, commandContextActions: {} });
+		await session.prompt("task");
+		assert.equal(session.messages.at(-1).errorMessage, undefined);
+		assert.ok(sent[0].includes(`<cwd>\n/workspace (Gondolin VM; host workspace mounted from ${project})\n</cwd>`));
+		assert.match(sent[0], /<location>\/pi-config\/skills\/probe\/SKILL.md<\/location>/);
+		assert.match(sent[0], /<sandbox>\nYou run as pi/);
+
+		await session.prompt("/vm off");
+		await session.prompt("task");
+		assert.ok(sent[1].includes(`<cwd>\n${project}\n</cwd>`));
+		assert.ok(sent[1].includes(`<location>${join(agentDir, "skills/probe/SKILL.md")}</location>`));
+		assert.match(sent[1], /<sandbox>\nSandbox mode: DISABLED/);
 	} finally {
 		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 		session.dispose();

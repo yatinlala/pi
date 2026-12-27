@@ -209,7 +209,6 @@ export function createTabs() {
 		},
 	};
 }
-export type Tabs = ReturnType<typeof createTabs>;
 
 /** Marks the layout that already has the tab strip. */
 class Mounted extends VStack {}

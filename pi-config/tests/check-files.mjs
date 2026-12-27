@@ -1,11 +1,11 @@
-// Read and write guest files while a command runs in the VM. Run on the host: node scripts/gondolin/check-files.mjs
+// Read and write guest files while a command runs in the VM. Run on the host: node pi-config/tests/check-files.mjs
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { RealFSProvider } from "../../pi-config/extensions/gondolin/node_modules/@earendil-works/gondolin/dist/src/index.js";
+import { RealFSProvider } from "../extensions/gondolin/node_modules/@earendil-works/gondolin/dist/src/index.js";
 
-const extension = resolve(import.meta.dirname, "../../pi-config/extensions/gondolin");
+const extension = resolve(import.meta.dirname, "../extensions/gondolin");
 process.env.GONDOLIN_NATIVE_BIN ??= join(
 	extension,
 	"node_modules/@earendil-works/gondolin-native-linux-x64/bin/gondolin",

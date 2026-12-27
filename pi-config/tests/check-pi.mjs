@@ -1,7 +1,7 @@
 // Exercise the packaged background tool and its return to an idle parent with a local model.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,7 +17,7 @@ let delivered = false;
 const server = createServer(async (req, res) => {
 	let data = "";
 	for await (const chunk of req) data += chunk;
-	const { messages, tools } = JSON.parse(data);
+	const { messages, model, tools } = JSON.parse(data);
 	const names = tools.map((t) => t.function.name).sort();
 	const child = names.includes("read");
 	const last = messages.at(-1);
@@ -27,7 +27,11 @@ const server = createServer(async (req, res) => {
 		],
 	});
 	let delta;
-	if (child) {
+	if (model === "worker") {
+		assert.deepEqual(names, ["bash", "edit", "find", "grep", "ls", "read", "write"]);
+		assert.match(JSON.stringify(messages), /Complete the task in \/workspace.*PROJECT_RULES/);
+		delta = last.role === "tool" ? { content: "WORKER_OK" } : call("bash", { command: "cat probe.txt > copy.txt" });
+	} else if (child) {
 		assert.deepEqual(names, ["find", "grep", "ls", "read"]);
 		if (last.role === "tool") {
 			assert.match(JSON.stringify(last.content), /GUEST_MARKER/);
@@ -40,6 +44,11 @@ const server = createServer(async (req, res) => {
 		assert.ok(names.includes("subagent"));
 		delta = call("subagent", { agent: "pi", task: "Inspect probe.txt", background: true });
 	} else if (JSON.stringify(last.content).includes("CHILD_OK")) {
+		delta = call("subagent_models", { agent: "pi", search: "work" });
+	} else if (JSON.stringify(last.content).includes("mock/worker |")) {
+		assert.doesNotMatch(JSON.stringify(last.content), /mock\/local/);
+		delta = call("subagent", { agent: "pi", model: "mock/worker", write: true, task: "Copy probe.txt" });
+	} else if (JSON.stringify(last.content).includes("WORKER_OK")) {
 		delivered = true;
 		delta = { content: "PARENT_OK" };
 	} else {
@@ -47,7 +56,7 @@ const server = createServer(async (req, res) => {
 		delta = { content: "PARENT_CONTINUED" };
 	}
 	requests++;
-	assert.ok(requests <= 5);
+	assert.ok(requests <= 9);
 	res.writeHead(200, { "content-type": "text/event-stream" });
 	for (const [part, reason] of [
 		[{ role: "assistant", ...delta }, null],
@@ -66,6 +75,7 @@ try {
 	await symlink(join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "gondolin"), join(cache, "gondolin"));
 	await mkdir(project);
 	await writeFile(join(project, "probe.txt"), "GUEST_MARKER");
+	await writeFile(join(project, "AGENTS.md"), "PROJECT_RULES");
 	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 	await writeFile(
 		join(config, "models.json"),
@@ -75,14 +85,14 @@ try {
 					baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
 					api: "openai-completions",
 					apiKey: "dummy",
-					models: [{ id: "local" }],
+					models: [{ id: "local" }, { id: "worker" }],
 				},
 			},
 		}),
 	);
 	const pi = spawn(
 		resolve(process.argv[2] ?? "build/pi-extensions"),
-		["--no-session", "--mode", "rpc", "--provider", "mock", "--model", "local", "--tools", "subagent"],
+		["--no-session", "--mode", "rpc", "--provider", "mock", "--model", "local", "--tools", "subagent,subagent_models"],
 		{
 			cwd: project,
 			env: { PATH: process.env.PATH, HOME: root, PI_CODING_AGENT_DIR: config, XDG_CACHE_HOME: cache, PI_OFFLINE: "1" },
@@ -110,9 +120,10 @@ try {
 		}
 		assert.equal(await exit, 0);
 		assert.ok(delivered);
-		assert.equal(requests, 5);
+		assert.equal(requests, 9);
+		assert.equal(await readFile(join(project, "copy.txt"), "utf8"), "GUEST_MARKER");
 		console.log(
-			"PASS: packaged Pi started a background child, read a guest file, continued, then woke with the result",
+			"PASS: packaged Pi started a background child, read a guest file, continued, then woke with the result, found another model and let it change the project",
 		);
 	} finally {
 		pi.kill();

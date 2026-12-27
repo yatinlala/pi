@@ -1,36 +1,46 @@
 // Load the real tab host, registry and Claude bridge with a scripted ACP server. Used by check-tabs.mjs only.
 import { type ExtensionAPI, ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { createClaudeBridge } from "../../pi-config/extensions/gondolin/bridge.ts";
-import { registerSubagents } from "../../pi-config/extensions/gondolin/subagents.ts";
+import { createClaudeBridge } from "../extensions/gondolin/bridge.ts";
+import { registerSubagents } from "../extensions/gondolin/subagents.ts";
 
 const events = ["SIGTERM", "SIGHUP", "SIGTSTP", "uncaughtException", "exit"] as const;
 
-export default function probe(pi: ExtensionAPI) {
+export default async function probe(pi: ExtensionAPI) {
 	const url = process.env.PI_TAB_PROBE;
-	if (!url) throw new Error("Run node scripts/gondolin/check-tabs.mjs");
+	if (!url) throw new Error("Run node pi-config/tests/check-tabs.mjs");
+	const modelRuntime = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false });
+	modelRuntime.registerProvider("claude-code", {
+		baseUrl: "https://claude.invalid",
+		apiKey: "unused",
+		api: "claude-acp",
+		models: [
+			{
+				id: "opus",
+				name: "Claude Opus",
+				reasoning: false,
+				input: ["text"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: 1_000_000,
+				maxTokens: 1000,
+			},
+		],
+	});
 	const closeAll = registerSubagents(pi, {
-		async pi() {
-			throw new Error("Not scripted");
+		pi: {
+			models: () => [],
+			async start() {
+				throw new Error("Not scripted");
+			},
 		},
-		async claude() {
-			const modelRuntime = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false });
-			modelRuntime.registerProvider("claude-code", {
-				baseUrl: "https://claude.invalid",
-				apiKey: "unused",
-				api: "claude-acp",
-				models: [
-					{
-						id: "opus",
-						name: "Claude Opus",
-						reasoning: false,
-						input: ["text"],
-						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-						contextWindow: 1_000_000,
-						maxTokens: 1000,
-					},
-				],
-			});
-			return {
+		agy: {
+			models: () => [],
+			async start() {
+				throw new Error("Not scripted");
+			},
+		},
+		claude: {
+			models: () => [modelRuntime.getModel("claude-code", "opus")!],
+			start: async () => ({
 				...createClaudeBridge(() => ({ warm: async () => {}, close: async () => {}, prompt: async (prompt, _model, signal, onUpdate) => {
 					const response = await fetch(`${url}/acp`, { method: "POST", body: JSON.stringify(prompt), signal });
 					let rest = "";
@@ -41,7 +51,6 @@ export default function probe(pi: ExtensionAPI) {
 						for (const line of lines) onUpdate(JSON.parse(line));
 					}
 				} })),
-				model: modelRuntime.getModel("claude-code", "opus")!,
 				modelRuntime,
 				guest: (child) => {
 					child.on("user_bash", () => ({
@@ -53,7 +62,7 @@ export default function probe(pi: ExtensionAPI) {
 						},
 					}));
 				},
-			};
+			}),
 		},
 	});
 	pi.registerCommand("listeners", {

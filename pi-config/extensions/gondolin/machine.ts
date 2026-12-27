@@ -64,7 +64,6 @@ ${Object.entries(agents).map(([name, disk]) => `  -drive "file=\${0%/projects/*}
 /** Start a guest. `agents` has a disk for each agent, by name, to use instead of its mounted directory. */
 export async function boot(project: string, disk: string, mounts: Record<string, VirtualProvider>, httpHooks?: HttpHooks, agents: Record<string, string> = {}) {
 	if (!fs.existsSync(disk)) createDisk(disk);
-	if (!fs.lstatSync(disk).isFile()) throw new Error(`Not a regular guest disk: ${disk}`);
 	const qemuPath = `${disk}.qemu-x86_64`;
 	// Gondolin checks QEMU's features again whenever this file changes.
 	const qemu = launcher(agents);

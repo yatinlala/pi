@@ -1,4 +1,4 @@
-// Run from the repository root: node scripts/gondolin/check-tabs.mjs [binary]. Requires tmux.
+// Run from the repository root: node pi-config/tests/check-tabs.mjs [binary]. Requires tmux.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
@@ -131,7 +131,7 @@ const inMain = /\[Pi · main/;
 const noTabs = /^(?![\s\S]*Pi · main)/;
 try {
 	await mkdir(join(config, "extensions"), { recursive: true });
-	for (const name of ["vim-editor.ts", "compact-tool-calls.ts", "transcript.ts", "working.ts"])
+	for (const name of ["vim-editor.ts", "compact-tool-calls.ts", "transcript.ts", "working.ts", "send-now.ts"])
 		await symlink(resolve("pi-config/extensions", name), join(config, "extensions", name));
 	const mock = { baseUrl: `${url}/v1`, api: "openai-completions", apiKey: "dummy", models: [{ id: "local" }] };
 	await writeFile(join(config, "models.json"), JSON.stringify({ providers: { mock } }));
@@ -144,7 +144,7 @@ try {
 		JSON.stringify({ "app.interrupt": "ctrl+q" }),
 	);
 	const binary = resolve(process.argv[2] ?? "build/pi-extensions");
-	const args = ["--no-session", "-e", resolve("scripts/gondolin/tab-probe.ts"), "--provider", "mock", "--model", "local"];
+	const args = ["--no-session", "-e", resolve("pi-config/tests/tab-probe.ts"), "--provider", "mock", "--model", "local"];
 	tmux("new-session", "-d", "-x", "90", "-y", "30", "-c", home, binary, ...args);
 	try {
 		await see(/INSERT/);
@@ -242,6 +242,20 @@ try {
 
 		type("hang");
 		await see(/sleep 99/, /Running a command · \d+s/);
+		type("while busy");
+		await see(/Steering: while busy/);
+		keys("-l", "right now");
+		const ctrlEnter = "\x1b[13;5u";
+		keys("-l", ctrlEnter);
+		await see(/ANSWER<while busy\s+right now>/);
+		assert.equal(cancelled, 1);
+		keys("-l", "idle too");
+		keys("-l", ctrlEnter);
+		await see(/ANSWER<idle too>/);
+		console.log("PASS: Ctrl+Enter interrupts the turn and sends the queued message and the draft");
+
+		type("hang");
+		await see(/idle too>[\s\S]*sleep 99/, /Running a command · \d+s/);
 		type("/tab claude");
 		await see(/\[Claude · a2\]/);
 		type("7*6*5 meanwhile");
@@ -253,7 +267,7 @@ try {
 		type("/close");
 		await see(noTabs, /main draft/);
 		await until(
-			() => cancelled === 1,
+			() => cancelled === 2,
 			() => "The cancelled turn kept running",
 		);
 		keys("d", "d", "i");
@@ -288,7 +302,7 @@ try {
 		keys("C-q");
 		await see(/\[Claude · a7\]/, /aborted/i);
 		await until(
-			() => cancelled === 2,
+			() => cancelled === 3,
 			() => "The interrupted turn kept running",
 		);
 		type("after interrupt");
@@ -298,7 +312,7 @@ try {
 		await see(noTabs);
 		const delegate = (args) => type(`DELEGATE ${JSON.stringify(args)}`);
 		delegate({ agent: "claude", write: true, task: "report" });
-		await see(/● Subagent\(claude, write: report\)\n  ⎿ {8}a8 \(claude\):\n {11}REPORT_1\n {11}… \+2 lines\n[\s\S]*DELEGATED/);
+		await see(/● Subagent\(claude, write: report\)\n  ⎿ {8}a8 · opus\n  ⎿ {8}a8 \(claude\):\n {11}REPORT_1\n {11}… \+2 lines\n[\s\S]*DELEGATED/);
 		keys("C-o");
 		await see(/ {11}REPORT_1\s*\n {11}REPORT_2\s*\n {11}REPORT_3\s*\n/);
 		keys("C-o");
@@ -306,18 +320,18 @@ try {
 		delegate({ agent: "pi", task: "unavailable" });
 		await see(/● Subagent\(pi: unavailable\)\n  ⎿ {8}Not scripted\n/);
 		delegate({ agent: "claude", background: true, task: "report later" });
-		await see(/● Subagent\(claude, background: report later\)\n  ⎿ {8}Started a9 /);
+		await see(/● Subagent\(claude, background: report later\)\n  ⎿ {8}a9 · opus\n  ⎿ {8}Started a9 /);
 		await see(/REPORT_3/);
 		console.log("PASS: subagent calls show their scope, result, failure and background start");
 
 		delegate({ agent: "claude", background: true, task: "hang" });
-		await see(/Started a10 /, /\/tab a10/);
+		await see(/Started a10 /, /1 subagent running · \/tab/);
 		type("/tab a10");
 		await see(/\[Claude · a10 …\]/, /sleep 99/);
 		keys("C-q");
 		await see(/\[Claude · a10\]/);
 		await until(
-			() => cancelled === 3,
+			() => cancelled === 4,
 			() => "The interrupted subagent kept running",
 		);
 		type("resumed");

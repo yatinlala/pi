@@ -71,7 +71,7 @@ try {
 		await chmod(stagedAdapter, 0o555);
 	}
 	if (update)
-		execFileSync("bun", ["scripts/check-gondolin-claude.mjs", `${stage}/package`], { stdio: "inherit" });
+		execFileSync("bun", ["pi-config/tests/check-claude.mjs", `${stage}/package`], { stdio: "inherit" });
 	await writeFile(`${stage}/claude.json`, `${JSON.stringify({ ...release, sha256 }, null, 2)}\n`);
 	if (!reuseAdapter) await rename(stagedAdapter, adapterPath);
 	if (!reuseCli) await rename(candidate, binary);
