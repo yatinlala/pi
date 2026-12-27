@@ -1,4 +1,4 @@
-// Run: bun pi-config/tests/usage.mjs. Uses a fake Codex endpoint, a fake agy and dummy credentials.
+// Run: bun pi-config/tests/usage.test.mjs. Uses a fake Codex endpoint, a fake agy and dummy credentials.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';

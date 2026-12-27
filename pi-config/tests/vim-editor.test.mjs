@@ -1,19 +1,11 @@
-// Run: node pi-config/tests/vim-editor.mjs /path/to/pi-coding-agent
-// In Gondolin after reload: node /pi-config/tests/vim-editor.mjs /opt/pi
+// Run after building pi-coding-agent: bun pi-config/tests/vim-editor.test.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { stripTypeScriptTypes } from 'node:module';
-import { createRequire } from 'node:module';
+import { CURSOR_MARKER, setKeybindings, setKittyProtocolActive, TuiAltScreen, TuiMainScreen, visibleWidth } from '@earendil-works/pi-tui';
+import { KeybindingsManager } from '../../packages/coding-agent/dist/core/keybindings.js';
+import { createChatViewport } from '../../packages/coding-agent/dist/modes/interactive/chat-viewport.js';
+import vim from '../extensions/vim-editor.ts';
 
-const pkg = process.argv[2] ?? '/opt/pi';
-const load = (file) => import(pathToFileURL(path.join(pkg, file)).href);
-const { CustomEditor } = await load('dist/modes/interactive/components/custom-editor.js');
-const { KeybindingsManager } = await load('dist/core/keybindings.js');
-const { createChatViewport } = await load('dist/modes/interactive/chat-viewport.js');
-const tuiLib = await import(pathToFileURL(createRequire(path.resolve(pkg, 'package.json')).resolve('@earendil-works/pi-tui')).href);
-const { CURSOR_MARKER, renderFakeCursor, TuiAltScreen, TuiMainScreen, decodePrintableKey, matchesKey, truncateToWidth, visibleWidth, setKeybindings, setKittyProtocolActive } = tuiLib;
 const userBindings = JSON.parse(fs.readFileSync(new URL('../keybindings.json', import.meta.url), 'utf8'));
 const bindings = new KeybindingsManager(userBindings);
 setKeybindings(bindings);
@@ -25,10 +17,8 @@ const remapped = {
   'tui.input.newLine': [],
   'tui.editor.yank': [...editorDefaults.flatMap(([, keys]) => keys), 'ctrl+j'],
 };
-const source = fs.readFileSync(new URL('../extensions/vim-editor.ts', import.meta.url), 'utf8')
-  .replace(/^import .*;\n/gm, '').replace('export default function', 'function extension');
-const VimEditor = new Function('CURSOR_MARKER', 'renderFakeCursor', 'CustomEditor', 'decodePrintableKey', 'matchesKey', 'truncateToWidth', 'visibleWidth',
-  stripTypeScriptTypes(source) + '; return VimEditor;')(CURSOR_MARKER, renderFakeCursor, CustomEditor, decodePrintableKey, matchesKey, truncateToWidth, visibleWidth);
+let createEditor;
+vim({ on: (_name, handler) => handler({}, { mode: 'tui', ui: { setEditorComponent: (create) => { createEditor = create; } } }) });
 const theme = { borderColor: s => s, selectList: new Proxy({}, { get: () => s => s }) };
 
 function setup(fullscreen = true) {
@@ -36,7 +26,7 @@ function setup(fullscreen = true) {
   const terminal = new Proxy({ rows: 30, columns: 100, kittyProtocolActive: false,
     start(onInput) { input = onInput; } }, { get: (obj, key) => obj[key] ?? (() => {}) });
   const tui = fullscreen ? new TuiAltScreen(terminal) : new TuiMainScreen(terminal);
-  const editor = new VimEditor(tui, theme, bindings);
+  const editor = createEditor(tui, theme, bindings);
   const empty = { render: () => [], invalidate() {} };
   const document = { render: () => Array.from({ length: 200 }, (_, i) => `Message ${i}`), invalidate() {} };
   if (fullscreen) {

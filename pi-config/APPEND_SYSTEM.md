@@ -55,6 +55,8 @@ change.
   `know`, `forget`, `give`, `sees`, `cares`, `wants`, `thinks`, `remember`).
 - Keep comments and test descriptions brief, direct and literal. Explain why,
   not what.
+- Do not pose questions to motivate an interest in the topic or concept you are
+  explaining. Use direct, imperative English to explain the concept efficiently.
 
 ### Commits
 
