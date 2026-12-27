@@ -162,9 +162,6 @@ interface WheelEvent {
 interface SmoothScrollSupport {
 	regions: boolean;
 	mouse: boolean;
-	/** Cell size in pixels, asked for again after a resize. */
-	cellHeight: number | undefined;
-	cellWidth: number | undefined;
 }
 
 interface ScrollbarDrag {
@@ -301,12 +298,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private readonly mouseEnabled: boolean;
 	private readonly smoothScroll: boolean;
 	private readonly smoothScrollSpeed: number;
-	private readonly smoothScrollSupport: SmoothScrollSupport = {
-		regions: false,
-		mouse: false,
-		cellHeight: undefined,
-		cellWidth: undefined,
-	};
+	private readonly smoothScrollSupport: SmoothScrollSupport = { regions: false, mouse: false };
 	private readonly smoothScrollRegion = new SmoothScrollRegion();
 	private readonly scrollThumb = new ScrollThumbImage();
 	/** Scrolled pixels not yet applied: less than a pixel, or less than a row where scrolling moves by rows. */
@@ -476,7 +468,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private querySmoothScrollSupport(): void {
 		if (!this.mouseEnabled) return;
-		this.terminal.write(`${SMOOTH_SCROLL_QUERY}${KITTY_MOUSE_QUERY}${CELL_SIZE_QUERY}`);
+		// The cell size comes first, so that it is known once the protocols are confirmed.
+		this.terminal.write(`${CELL_SIZE_QUERY}${SMOOTH_SCROLL_QUERY}${KITTY_MOUSE_QUERY}`);
 	}
 
 	/** Whether the terminal supports smooth scrolling and pi has switched it to detailed mouse reports. */
@@ -489,8 +482,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const output = `${this.smoothScrollRegion.remove()}${this.scrollThumb.remove()}${this.smoothScrollReady ? DISABLE_KITTY_MOUSE : ""}`;
 		this.smoothScrollSupport.regions = false;
 		this.smoothScrollSupport.mouse = false;
-		this.smoothScrollSupport.cellHeight = undefined;
-		this.smoothScrollSupport.cellWidth = undefined;
 		this.wheelCarry = 0;
 		this.wheelDispatchCarry = 0;
 		this.wheelHandledAt = undefined;
@@ -499,14 +490,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	/** Read a reply to {@link querySmoothScrollSupport}. Returns whether `data` was one that nothing else needs. */
 	private handleSmoothScrollReply(data: string): boolean {
-		const cellSize = /^\x1b\[6;(\d+);(\d+)t$/.exec(data);
+		const cellSize = /^\x1b\[6;(\d+);\d+t$/.exec(data);
 		if (cellSize) {
-			const cellHeight = Number.parseInt(cellSize[1]!, 10) || undefined;
 			// The offset between two rows is in pixels of the old size.
-			if (cellHeight !== this.smoothScrollSupport.cellHeight) this.getPrimaryScrollView().clearRowOffset();
-			this.smoothScrollSupport.cellHeight = cellHeight;
-			this.smoothScrollSupport.cellWidth = Number.parseInt(cellSize[2]!, 10) || undefined;
-			if (this.smoothScrollReady) this.requestViewRender();
+			if (Number(cellSize[1]) !== getCellDimensions().heightPx) this.getPrimaryScrollView().clearRowOffset();
 			return false;
 		}
 		const regions = parseSmoothScrollReply(data);
@@ -1285,8 +1272,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		if (event.delta === 0) return;
 		this.hideLinkTooltip();
-		// Without a known cell size the region is not active either, and only the ratio of pixels to rows matters.
-		const cellHeight = this.smoothScrollSupport.cellHeight ?? getCellDimensions().heightPx;
+		const cellHeight = getCellDimensions().heightPx;
 		const pixels = this.getScrollPixels(event, cellHeight);
 		const position = { x: event.x, y: event.y, button: 64 | event.sgrModifiers };
 		if (this.wheelHandledAt?.x !== event.x || this.wheelHandledAt.y !== event.y) this.wheelHandledAt = undefined;
@@ -1486,10 +1472,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	/** Start a drag that follows the pointer by pixels. Returns false where the scroll view moves by rows. */
 	private startPixelScrollbarDrag(target: ScrollbarTarget, pixelY: number | undefined): boolean {
-		const { cellHeight } = this.smoothScrollSupport;
+		const cellHeight = getCellDimensions().heightPx;
 		if (
 			pixelY === undefined ||
-			cellHeight === undefined ||
 			!this.currentLayout ||
 			!this.smoothScrollRegion.active ||
 			target.scrollView !== this.currentLayout.primaryScrollView
@@ -1512,10 +1497,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private dragScrollbarToPixel(drag: ScrollbarDrag, pixelY: number | undefined): void {
-		const { cellHeight } = this.smoothScrollSupport;
+		const cellHeight = getCellDimensions().heightPx;
 		const box = this.currentLayout ? getScrollViewBox(this.currentLayout, drag.scrollView) : undefined;
 		const geometry = box ? getScrollbarGeometry(box) : undefined;
-		if (!box || !geometry || pixelY === undefined || cellHeight === undefined) return;
+		if (!box || !geometry || pixelY === undefined) return;
 		const thumb = getScrollbarPixelGeometry(box, geometry, cellHeight);
 		const maxTop = thumb.trackHeight - thumb.thumbHeight;
 		if (maxTop === 0) return;
@@ -2083,9 +2068,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	 * rows: while something that does not scroll with it covers it, or it shows an image, which pi crops by rows itself.
 	 */
 	private getSmoothScrollTarget(layout: LayoutFrame, screen: readonly string[]): SmoothScrollTarget | undefined {
-		const { cellHeight } = this.smoothScrollSupport;
+		const cellHeight = getCellDimensions().heightPx;
 		const scrollView = layout.primaryScrollView;
-		if (!this.smoothScrollReady || cellHeight === undefined || !scrollView || this.hasOverlay()) return undefined;
+		if (!this.smoothScrollReady || !scrollView || this.hasOverlay()) return undefined;
 		const box = getScrollViewBox(layout, scrollView);
 		if (!box || box.clip.height !== box.rect.height || box.clip.width !== box.rect.width) return undefined;
 		const rect = {
@@ -2120,9 +2105,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		geometry: ScrollbarGeometry,
 		isCovered: (row: number) => boolean,
 	): ScrollThumbPlacement | undefined {
-		const { cellHeight, cellWidth } = this.smoothScrollSupport;
-		if (!this.smoothScrollReady || this.imageProtocol !== "kitty") return undefined;
-		if (!box.scrollView || cellHeight === undefined || cellWidth === undefined) return undefined;
+		const { heightPx: cellHeight, widthPx: cellWidth } = getCellDimensions();
+		if (!this.smoothScrollReady || this.imageProtocol !== "kitty" || !box.scrollView) return undefined;
 		const color = getStyleRgb(box.scrollView.scrollbarThumbStyle);
 		if (!color) return undefined;
 		const { thumbTop, thumbHeight } = getScrollbarPixelGeometry(box, geometry, cellHeight);
