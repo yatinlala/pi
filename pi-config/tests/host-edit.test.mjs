@@ -1,4 +1,4 @@
-// Run after building pi-coding-agent: bun pi-config/tests/host-edit.mjs. Edits only a temporary directory.
+// Run after building pi-coding-agent: bun pi-config/tests/host-edit.test.mjs. Edits only a temporary directory.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -46,6 +46,12 @@ try {
   await assert.rejects(edit(file, () => { fs.rmSync(file); fs.symlinkSync(secret, file); return true; }), /changed after preview/);
   assert.equal(fs.readFileSync(secret, 'utf8'), 'one\ntwo\nthree\n');
 
+  const ran = path.join(root, 'ran');
+  const bash = (hasUI) => tools.host_bash.execute('id', { command: `touch ${ran}` }, undefined, undefined, { hasUI, mode: 'rpc', ui: { confirm: async () => false } });
+  await assert.rejects(bash(true), /denied by user/);
+  await assert.rejects(bash(false), /no interactive UI/);
+  assert.equal(fs.existsSync(ran), false, 'host_bash needs approval');
+
   // The TUI shows numbered lines on red and green, and wraps a long line instead of cutting it.
   reset();
   const theme = { fg: (_color, text) => text, bg: (_color, text) => text, inverse: (text) => text, style: (text, { bg }) => `\x1b[4${bg.r > bg.g ? 1 : 2}m${text}\x1b[49m` };
@@ -54,6 +60,24 @@ try {
   const custom = async (make) => { rows = make(tui, theme, {}, () => {}).render(44); return true; };
   await tools.host_edit.execute('id', { path: file, edits: [{ oldText: 'two', newText: 'x'.repeat(50) }] }, undefined, undefined, { cwd: root, hasUI: true, mode: 'tui', ui: { custom } });
   assert.match(rows.join('\n'), /1    one[^]*\x1b\[41m2 -  two[^]*\x1b\[42m2 \+  x{35}\x1b[^]*\x1b\[42m ↪   x{15} [^]*3    three/);
+
+  // Enter approves by default; Left then Enter denies; Enter denies when the terminal is too small to show the change.
+  const press = (data, width = 44) => async (make) => {
+    let answer;
+    const keys = { matches: (key, id) => key === '\r' && id === 'tui.select.confirm' };
+    const view = make(tui, theme, keys, (value) => { answer = value; });
+    view.render(width);
+    for (const key of data) view.handleInput(key);
+    return answer;
+  };
+  const answer = (custom) => tools.host_edit.execute('id', { path: file, edits: [{ oldText: 'two', newText: 'TWO' }] }, undefined, undefined, { cwd: root, hasUI: true, mode: 'tui', ui: { custom } });
+  reset();
+  await answer(press(['\r']));
+  assert.equal(content(), 'one\nTWO\nthree\n');
+  reset();
+  await assert.rejects(answer(press(['\x1b[D', '\r'])), /denied by user/);
+  await assert.rejects(answer(press(['\r'], 20)), /denied by user/);
+  assert.equal(content(), 'one\ntwo\nthree\n');
 
   // The dialog shows the file behind a link.
   reset();

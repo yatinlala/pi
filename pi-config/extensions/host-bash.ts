@@ -8,10 +8,11 @@
 import { constants, realpathSync } from "node:fs";
 import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { createBashTool, createEditToolDefinition, type EditOperations, type ExtensionAPI, type ExtensionContext, generateDiffString, generateUnifiedPatch, getAgentDir, type Theme } from "@earendil-works/pi-coding-agent";
+import { createBashTool, createEditToolDefinition, type EditOperations, type ExtensionAPI, type ExtensionContext, generateDiffString, generateUnifiedPatch, type Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, ScrollView, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { diffRows } from "./compact-tool-calls.ts";
+import { GUEST_CONFIG, piConfigDir } from "./gondolin/paths.ts";
 
 const segmenter = new Intl.Segmenter();
 const purposeField = Type.Optional(Type.String({
@@ -96,7 +97,8 @@ async function reviewHostChange(pi: ExtensionAPI, ctx: ExtensionContext, review:
 		return ctx.ui.confirm(title, [warning, ...(intent ? [intent] : []), target, "", preview].join("\n"), { signal });
 	}
 	return ctx.ui.custom<boolean>((tui, theme, keys, done) => {
-		let approve = false;
+		// Enter approves by default, but only while the change is on screen (`reviewable`).
+		let approve = true;
 		let reviewable = false;
 		let cachedWidth = 0;
 		let rows: string[] = [];
@@ -108,7 +110,7 @@ async function reviewHostChange(pi: ExtensionAPI, ctx: ExtensionContext, review:
 				}
 				return rows;
 			},
-			invalidate() { cachedWidth = 0; reviewable = false; approve = false; },
+			invalidate() { cachedWidth = 0; reviewable = false; },
 		};
 		const view = new ScrollView(content);
 		const id = crypto.randomUUID();
@@ -129,10 +131,7 @@ async function reviewHostChange(pi: ExtensionAPI, ctx: ExtensionContext, review:
 					.flatMap((line) => wrapTextWithAnsi(line, width));
 				const height = Math.min(34, tui.terminal.rows - 4) - header.length - 6;
 				reviewable = width >= 24 && height >= 1;
-				if (!reviewable) {
-					approve = false;
-					return [truncateToWidth("Resize to review; Esc denies", outerWidth)];
-				}
+				if (!reviewable) return [truncateToWidth("Resize to review; Esc denies", outerWidth)];
 				const all = view.render(width);
 				view.updateLayout(all.length, Math.min(height, all.length), () => tui.requestRender());
 				const start = view.scrollTop;
@@ -212,12 +211,9 @@ export default function (pi: ExtensionAPI) {
 	registerHostEdit(pi);
 }
 
-/** The real host path of `input`. The guest sees the Pi config directory at /pi-config. */
+/** The real host path of `input`. `/pi-config` is where the guest has the Pi config directory. */
 function hostFile(input: string): string {
-	if (!input.startsWith("/pi-config/")) return realpathSync(path.resolve(input));
-	// Match Gondolin's mount: a linked extensions directory can be in a dotfiles checkout.
-	const config = path.dirname(realpathSync(path.join(getAgentDir(), "extensions")));
-	return realpathSync(path.join(config, input.slice("/pi-config/".length)));
+	return realpathSync(input.startsWith(`${GUEST_CONFIG}/`) ? path.join(piConfigDir(), input.slice(GUEST_CONFIG.length)) : path.resolve(input));
 }
 
 /** Pi's edit tool on the host. Its write step first shows the diff and waits for approval. */
