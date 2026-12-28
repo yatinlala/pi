@@ -58,6 +58,8 @@ export default function (pi: ExtensionAPI) {
 	/** What the agent itself reports: its tokens, if it counts them, and its background tasks. */
 	let reported: number | undefined;
 	let background = 0;
+	/** The displayed count. It approaches the real one in steps, because agents report many tokens at once. */
+	let displayed = 0;
 	const running = new Map<string, Activity>();
 
 	function show() {
@@ -74,10 +76,14 @@ export default function (pi: ExtensionAPI) {
 		else if (own >= LONG_ACTIVITY && total - own >= LONG_ACTIVITY) details.push(duration(own));
 		if (!call && since(heard) >= LONG_SILENCE) details.push(`no data for ${duration(since(heard))}`);
 		const parts = [notice ?? label + (details.length ? ` (${details.join(", ")})` : ""), duration(total)];
-		const tokens = reported ?? written + characters / 4;
-		if (tokens >= 1) parts.push(`↓ ${count(tokens)} tokens`);
+		if (displayed >= 1) parts.push(`↓ ${count(displayed)} tokens`);
 		if (background) parts.push(`${background} in background`);
 		context?.ui.setWorkingMessage(parts.join(" · "));
+	}
+	function tick() {
+		const tokens = reported ?? written + characters / 4;
+		displayed = Math.min(tokens, displayed + Math.max(1, (tokens - displayed) * 0.15));
+		show();
 	}
 	function enter(label: string) {
 		if (label === phase.label) return;
@@ -93,6 +99,7 @@ export default function (pi: ExtensionAPI) {
 		background = 0;
 		written = 0;
 		characters = 0;
+		displayed = 0;
 	}
 
 	// A tab can open while its conversation already works.
@@ -106,7 +113,7 @@ export default function (pi: ExtensionAPI) {
 		heard = Date.now();
 		if (!timer) {
 			started = heard;
-			timer = setInterval(show, 1000);
+			timer = setInterval(tick, 100);
 		}
 		phase = { label: WAITING, since: heard };
 		show();
