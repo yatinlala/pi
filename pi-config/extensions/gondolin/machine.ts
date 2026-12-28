@@ -77,8 +77,8 @@ export async function boot(project: string, disk: string, mounts: Record<string,
 		httpHooks,
 		sandbox: { imagePath: "pi-dev:nix", vmm: "qemu", qemuPath, machineType: "microvm", autoRestart: false },
 		tmpfs: {}, // Keep build scratch space on the disposable disk, not in RAM.
-		memory: "4G",
-		cpus: 4,
+		memory: "6G",
+		cpus: 6,
 		env: { XDG_CACHE_HOME: "/cache", NIX_SSL_CERT_FILE: "/run/gondolin/ca-certificates.crt" },
 		vfs: { mounts: { ...mounts, "/host/direnv": new RealFSProvider(approvals), "/host/nix/store": new ReadonlyProvider(new RealFSProvider("/nix/store")) } },
 	});
