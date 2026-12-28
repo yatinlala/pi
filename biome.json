@@ -38,6 +38,7 @@
 			"!**/*.models.ts",
 			"!packages/mom/data/**/*",
 			"!!**/node_modules",
+			"!!**/.direnv",
 			"!!apps"
 		]
 	}
