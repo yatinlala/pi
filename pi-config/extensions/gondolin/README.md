@@ -93,9 +93,15 @@ Each conversation has its own copy of the login, settings and history, until the
 Opus, Sonnet and Haiku appear in the model selector as `claude-code`. Enter uses
 one for this session; Ctrl+S also makes it the default. Claude Code then runs in
 the guest with its own tools and Pi displays the calls. It gets `APPEND_SYSTEM.md`
-and the project's `AGENTS.md`. Pi's tools, such as `host_bash`, `web_search` and
+and the project's `AGENTS.md`. Pi's other tools, such as `web_search` and
 `subagent`, and Pi's skills are not available to it. It stays in the guest with
 `/vm off`.
+
+It can also use `host_bash` and `host_edit`, with the same approval dialog as Pi's models. Pi
+offers them as an MCP server over its ACP connection to the guest, so they need no port or
+credential. They work only during a turn, and an interrupt closes the dialog. Tabs and subagents
+do not have them. Any guest process with `sudo` could interfere with Claude and send such a
+request, so review the command or diff itself, not its description.
 
 Claude follows Pi's thinking level, from low to max. Each Claude and Antigravity model starts at its
 level in `modelThinkingLevels` (`settings.json`), also in tabs and as a subagent.
@@ -130,7 +136,7 @@ Claude has its own tools in the guest, including Bash, Edit and Write. They run
 without asking; workspace edits change host files. Each turn starts in the
 project's approved direnv environment, as Pi's bash tool does. Pi only displays the calls.
 `!` commands in a tab also run in the guest. Host access, plan mode, project
-settings, hooks and external MCP servers are disabled. A message sent during a
+settings, hooks and other MCP servers are disabled. A message sent during a
 Claude turn reaches Claude when that turn ends, or at once with Ctrl+Enter. A turn ends after one hour at most.
 Interactive conversations are user-only: the model cannot send to them.
 Delegated conversations retain their access in a tab. `Claude (write)` marks an implementation

@@ -75,7 +75,7 @@ async function see(pattern) {
 try {
 	for (const path of [join(config, "extensions"), join(config, "build/claude"), project, cache, state])
 		await mkdir(path, { recursive: true });
-	for (const name of ["gondolin", "vim-editor.ts", "compact-tool-calls.ts", "transcript.ts", "working.ts", "send-now.ts", "usage.ts"])
+	for (const name of ["gondolin", "host-bash.ts", "vim-editor.ts", "compact-tool-calls.ts", "transcript.ts", "working.ts", "send-now.ts", "usage.ts"])
 		await symlink(resolve("pi-config/extensions", name), join(config, "extensions", name));
 	// The scripted agent sends no API request, so this stands in for the headers of a reply.
 	const limits = { "anthropic-ratelimit-unified-5h-utilization": "0.12", "anthropic-ratelimit-unified-7d-utilization": "0.4" };

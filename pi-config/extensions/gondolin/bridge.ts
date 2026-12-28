@@ -99,6 +99,8 @@ const nativeTools: Record<string, string> = {
 	Grep: "claude_grep",
 	Read: "claude_read",
 	Write: "claude_write",
+	mcp__host__host_bash: "claude_host_bash",
+	mcp__host__host_edit: "claude_host_edit",
 };
 
 /**
@@ -334,6 +336,8 @@ export function createClaudeBridge(open: () => Conversation, agent = "Claude") {
 		createGrepToolDefinition(cwd),
 		createReadToolDefinition(cwd),
 		createWriteToolDefinition(cwd),
+		{ ...createBashToolDefinition(cwd), name: "host_bash" },
+		{ ...createEditToolDefinition(cwd), name: "host_edit" },
 	].map(
 		(tool) =>
 			({

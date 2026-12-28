@@ -7,6 +7,8 @@ import { type TSchema, Type } from "typebox";
 import { agentDisks, buildAgentDisks } from "./agent-disks.ts";
 import { agyInstalled, agyModels, installAgy, openAgy } from "./agy.ts";
 import { createClaudeRunner } from "./claude.mjs";
+import { createHostServer } from "./host-mcp.ts";
+import { hostTools } from "../host-bash.ts";
 import { type Conversation, createClaudeBridge } from "./bridge.ts";
 import { writeGuestFile } from "./files.ts";
 import { guestGrepTool, guestOptions } from "./guest-tools.ts";
@@ -239,10 +241,10 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	/** Claude conversations in the guest. `append` adds to Claude Code's own system prompt. */
-	function openClaude(mode: "interactive" | "delegated", append?: () => string) {
+	/** Claude conversations in the guest. `append` adds to Claude Code's own system prompt. `host` serves the host tools. */
+	function openClaude(mode: "interactive" | "delegated", append?: () => string, host?: ReturnType<typeof createHostServer>) {
 		return (): Conversation => {
-			const { prompt, warm, close } = claude.conversation(mode);
+			const { prompt, warm, close } = claude.conversation(mode, host);
 			return {
 				close,
 				async warm(model) {
@@ -259,6 +261,7 @@ export default function (pi: ExtensionAPI) {
 
 	// Claude and Antigravity as ordinary models of the main session.
 	let mainSession = "";
+	let mainContext: ExtensionContext;
 	let instructions = "";
 	const mains = new Map<string, ReturnType<typeof createClaudeBridge>>();
 	/** The one whose turn runs. */
@@ -294,7 +297,8 @@ export default function (pi: ExtensionAPI) {
 		});
 	}
 	if (claudeInstalled) {
-		registerMain("claude-code", "Claude", (append, summary) => openClaude(summary ? "delegated" : "interactive", append)(), ["opus", "sonnet", "haiku"].map((id) => ({
+		const host = createHostServer(hostTools(pi), () => mainContext);
+		registerMain("claude-code", "Claude", (append, summary) => (summary ? openClaude("delegated", append) : openClaude("interactive", append, host))(), ["opus", "sonnet", "haiku"].map((id) => ({
 			id,
 			name: `Claude ${id[0].toUpperCase()}${id.slice(1)}`,
 			reasoning: true,
@@ -323,6 +327,7 @@ export default function (pi: ExtensionAPI) {
 	}
 	pi.on("session_start", (_event, ctx) => {
 		mainSession = ctx.sessionManager.getSessionId();
+		mainContext = ctx;
 		selectTools(ctx.model);
 		warmMain(ctx.model, ctx);
 	});
@@ -336,7 +341,7 @@ export default function (pi: ExtensionAPI) {
 	/** The adjacent addendum and project context of Pi's prompt. Both may contain similar tags, so match up to the last one. */
 	function guestInstructions(prompt: string) {
 		const sections = /^<(?:addendum|project_context)>\n[\s\S]*\n<\/(?:addendum|project_context)>$/m.exec(prompt)?.[0] ?? "";
-		return `${sections}\n\nYou run in the Gondolin guest at ${GUEST_WORKSPACE}. Pi's own tools, such as host_bash and subagent, are unavailable to you.`;
+		return `${sections}\n\nYou run in the Gondolin guest at ${GUEST_WORKSPACE}. Pi's own tools, such as web_search and subagent, are unavailable to you.`;
 	}
 	/** Start the agent while the user types. */
 	function warmMain(model: ExtensionContext["model"], ctx: ExtensionContext) {

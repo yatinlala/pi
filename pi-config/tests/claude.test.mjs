@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createClaudeRunner } from "../extensions/gondolin/claude.mjs";
+import { createHostServer } from "../extensions/gondolin/host-mcp.ts";
+import { hostTools } from "../extensions/host-bash.ts";
 import { createIdlePool } from "../extensions/gondolin/idle.mjs";
 
 const prompt = [{ type: "text", text: "task" }];
@@ -275,4 +277,57 @@ test("interactive turns allow guest tools once and delegated turns allow nothing
 		assert.deepEqual(received, outcomes, mode);
 		assert.deepEqual(modes, mode === "interactive" ? ["default"] : []);
 	}
+});
+
+test("host tools need approval and a running turn, and cancelling the turn cancels the dialog", async () => {
+	let decide;
+	const dialogs = [];
+	const ctx = { hasUI: true, mode: "rpc", ui: { confirm: async (_title, text, { signal }) => (dialogs.push(text), decide(signal)) } };
+	const host = createHostServer(hostTools({ events: { emit() {} } }), () => ctx);
+	const replies = new Map();
+	let promptId;
+	const call = (agent, id, command, name = "host_bash") =>
+		agent.send({ id, method: "mcp/message", params: { serverId: "host", requestId: id, method: "tools/call", params: { name, arguments: { command } } } });
+	const vm = guest({
+		"session/new"(agent, { params }) {
+			assert.deepEqual(params.mcpServers, [{ type: "acp", name: "host", serverId: "host" }]);
+			agent.send({ id: "list", method: "mcp/message", params: { serverId: "host", requestId: "list", method: "tools/list" } });
+			call(agent, "early", "echo early");
+			return answers["session/new"];
+		},
+		"session/prompt"(agent, { id }) {
+			promptId = id;
+			call(agent, "bash", "echo from-host");
+		},
+		answer(agent, { id, result }) {
+			replies.set(id, result);
+			if (id === "bash") call(agent, "unknown", "echo no", "bash");
+			if (id === "unknown") agent.send({ id: promptId, result: { stopReason: "end_turn" } });
+		},
+	});
+	const conversation = createClaudeRunner().conversation("interactive", host);
+	decide = () => true;
+	await conversation.prompt(vm, token, prompt, signal, () => {});
+	assert.deepEqual(replies.get("list").result.tools.map(({ name }) => name), ["host_bash", "host_edit"]);
+	assert.match(replies.get("early").result.content[0].text, /only during a turn/);
+	assert.equal(replies.get("bash").result.content[0].text, "from-host\n");
+	assert.equal(replies.get("unknown").error.code, -32602);
+	assert.equal(dialogs.length, 1);
+
+	decide = () => false;
+	await conversation.prompt(vm, token, prompt, signal, () => {});
+	assert.equal(replies.get("bash").result.isError, true);
+	assert.match(replies.get("bash").result.content[0].text, /denied by user/);
+
+	const controller = new AbortController();
+	let dialog;
+	decide = (signal) => {
+		dialog = signal;
+		controller.abort();
+		return true;
+	};
+	await assert.rejects(conversation.prompt(vm, token, prompt, controller.signal, () => {}), { name: "AbortError" });
+	assert.equal(dialog.aborted, true);
+	assert.match(replies.get("bash").result.content[0].text, /denied by user/, "a late approval does not run the command");
+	await conversation.close();
 });

@@ -6,7 +6,8 @@ import { createAgentProcess, createIdlePool } from "./idle.mjs";
 const tools = ["Read", "Glob", "Grep"];
 const defaults = { settingSources: [], strictMcpConfig: true, allowDangerouslySkipPermissions: false };
 // Plan mode needs an approval that this client never gives.
-const native = { ...defaults, disallowedTools: ["EnterPlanMode"] };
+// The host tools ask the user themselves.
+const native = { ...defaults, disallowedTools: ["EnterPlanMode"], allowedTools: ["mcp__host"] };
 const readOnly = {
 	...defaults,
 	tools,
@@ -41,7 +42,8 @@ export function createClaudeRunner(pool = createIdlePool()) {
 			request.headers.set("authorization", `Bearer ${turn.token}`);
 			return request;
 		},
-		conversation(mode = "delegated") {
+		/** `host` serves the host tools, if the conversation has them. */
+		conversation(mode = "delegated", host) {
 			const interactive = mode === "interactive";
 			const home = `/tmp/claude-${randomBytes(16).toString("hex")}`;
 			/** `turn` is the running turn. */
@@ -55,6 +57,8 @@ export function createClaudeRunner(pool = createIdlePool()) {
 					`CLAUDE_CONFIG_DIR=${home}/.claude`,
 					"NODE_EXTRA_CA_CERTS=/run/gondolin/ca-certificates.crt",
 					"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+					// As long as a turn: a host tool waits for the user.
+					"MCP_TOOL_TIMEOUT=3600000",
 					"CLAUDE_CODE_EXECUTABLE=/opt/claude/claude",
 					`CLAUDE_CODE_OAUTH_TOKEN=${placeholder}`,
 					// A login shell loads the project's approved direnv environment, as in Pi's bash tool.
@@ -71,7 +75,7 @@ export function createClaudeRunner(pool = createIdlePool()) {
 				bearers.delete(bearer);
 				bearer = `Bearer ${placeholder}`;
 				bearers.set(bearer, state);
-				return startAcp(vm, argv, { resume: session, metadata, permission: interactive ? allowGuestTool : undefined });
+				return startAcp(vm, argv, { resume: session, metadata, permission: interactive ? allowGuestTool : undefined, host });
 			});
 			return {
 				/** `append` adds to Claude Code's own system prompt. */

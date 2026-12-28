@@ -8,7 +8,7 @@
 import { constants, realpathSync } from "node:fs";
 import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { createBashTool, createEditToolDefinition, type EditOperations, type ExtensionAPI, type ExtensionContext, generateDiffString, generateUnifiedPatch, type Theme } from "@earendil-works/pi-coding-agent";
+import { createBashTool, createEditToolDefinition, defineTool, type EditOperations, type ExtensionAPI, type ExtensionContext, generateDiffString, generateUnifiedPatch, type Theme, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { matchesKey, ScrollView, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { diffRows } from "./compact-tool-calls.ts";
@@ -174,10 +174,16 @@ async function reviewHostChange(pi: ExtensionAPI, ctx: ExtensionContext, review:
 }
 
 export default function (pi: ExtensionAPI) {
+	for (const tool of hostTools(pi)) pi.registerTool(tool);
+}
+
+/** The tools that run on the host after approval. Claude gets the same ones through gondolin/host-mcp.ts. */
+export const hostTools = (pi: ExtensionAPI) => [createHostBash(pi), createHostEdit(pi)] as ToolDefinition[];
+
+function createHostBash(pi: ExtensionAPI) {
 	const hostCwd = process.cwd();
 	const hostBash = createBashTool(hostCwd);
-
-	pi.registerTool({
+	return defineTool({
 		...hostBash,
 		name: "host_bash",
 		label: "Host Bash (approval required)",
@@ -208,7 +214,6 @@ export default function (pi: ExtensionAPI) {
 			return hostBash.execute(id, { command: params.command, timeout: params.timeout }, signal, onUpdate);
 		},
 	});
-	registerHostEdit(pi);
 }
 
 /** The real host path of `input`. `/pi-config` is where the guest has the Pi config directory. */
@@ -217,10 +222,10 @@ function hostFile(input: string): string {
 }
 
 /** Pi's edit tool on the host. Its write step first shows the diff and waits for approval. */
-function registerHostEdit(pi: ExtensionAPI) {
+function createHostEdit(pi: ExtensionAPI) {
 	const cwd = process.cwd();
 	const edit = createEditToolDefinition(cwd);
-	pi.registerTool({
+	return defineTool({
 		...edit,
 		name: "host_edit",
 		label: "Host Edit (approval required)",

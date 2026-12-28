@@ -7,13 +7,14 @@ const MAX_TURN_BYTES = 64 * 1024 * 1024;
 /**
  * Start an agent for one session. `resume` is the ID of an earlier session, if any.
  * `permission` decides on one tool request. A failed turn ends the process. A cancelled one keeps it if the agent
- * confirms the cancellation in time.
+ * confirms the cancellation in time. `host` answers the agent's requests to an MCP server named "host".
  */
-export function startAcp(vm, argv, { resume, metadata, permission }) {
+export function startAcp(vm, argv, { resume, metadata, permission, host }) {
 	const process = vm.exec(argv, { cwd: "/workspace", stdin: true, stdout: "pipe", stderr: "ignore" });
 	const lines = createInterface({ input: process.stdout, crlfDelay: Infinity });
 	const replies = new Map();
 	const dead = Promise.withResolvers();
+	const ended = new AbortController();
 	let sequence = 0;
 	let bytes = 0;
 	let sessionId = resume;
@@ -33,6 +34,7 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 		replies.clear();
 		lines.close();
 		process.kill("SIGKILL");
+		ended.abort(error);
 		dead.resolve();
 	}
 	process.result.catch(fail);
@@ -69,6 +71,9 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 			replies.delete(id);
 			if (error) reply.reject(new Error(`${reply.method}: ${error.message}`));
 			else reply.resolve(result);
+		} else if (host && method === "mcp/message" && id !== undefined) {
+			// The result of this request is a whole MCP reply, also if that is an error.
+			host(params, turn && AbortSignal.any([turn.signal, ended.signal])).then((result) => send({ id, result })).catch(fail);
 		} else if (id !== undefined) {
 			send({ id, ...answer(method, params) }).catch(fail);
 		} else if (turn && params?.sessionId === sessionId) {
@@ -90,7 +95,7 @@ export function startAcp(vm, argv, { resume, metadata, permission }) {
 		const init = await request("initialize", { protocolVersion: 1, clientCapabilities: {} });
 		if (init?.protocolVersion !== 1) throw new Error("Expected ACP v1");
 		capabilities = init.agentCapabilities;
-		const options = { cwd: "/workspace", mcpServers: [], _meta: metadata };
+		const options = { cwd: "/workspace", mcpServers: host ? [{ type: "acp", name: "host", serverId: "host" }] : [], _meta: metadata };
 		if (resume) {
 			const method = capabilities?.sessionCapabilities?.resume ? "session/resume" : "session/load";
 			await request(method, { ...options, sessionId });
