@@ -177,10 +177,10 @@ export default function (pi: ExtensionAPI) {
 	for (const tool of hostTools(pi)) pi.registerTool(tool);
 }
 
-/** The tools that run on the host after approval. Claude gets the same ones through gondolin/host-mcp.ts. */
-export const hostTools = (pi: ExtensionAPI) => [createHostBash(pi), createHostEdit(pi)] as ToolDefinition[];
+/** The tools that run on the host after approval. Claude gets the same ones through gondolin/host-mcp.ts, without approval after /vm off. */
+export const hostTools = (pi: ExtensionAPI, needsApproval = () => true) => [createHostBash(pi, needsApproval), createHostEdit(pi, needsApproval)] as ToolDefinition[];
 
-function createHostBash(pi: ExtensionAPI) {
+function createHostBash(pi: ExtensionAPI, needsApproval: () => boolean) {
 	const hostCwd = process.cwd();
 	const hostBash = createBashTool(hostCwd);
 	return defineTool({
@@ -197,11 +197,11 @@ function createHostBash(pi: ExtensionAPI) {
 			"Provide a short description of what the command will do for the approval dialog.",
 		],
 		async execute(id, params, signal, onUpdate, ctx) {
-			if (!ctx.hasUI) {
+			if (needsApproval() && !ctx.hasUI) {
 				throw new Error("Host command denied: no interactive UI is available for approval");
 			}
 
-			const approved = await reviewHostChange(pi, ctx, {
+			const approved = !needsApproval() || await reviewHostChange(pi, ctx, {
 				title: "Allow command on host?",
 				warning: "Runs outside the sandbox with your host user permissions.",
 				target: `Working directory: ${escapeControls(hostCwd).replaceAll("\n", "\\u{a}")}`,
@@ -222,7 +222,7 @@ function hostFile(input: string): string {
 }
 
 /** Pi's edit tool on the host. Its write step first shows the diff and waits for approval. */
-function createHostEdit(pi: ExtensionAPI) {
+function createHostEdit(pi: ExtensionAPI, needsApproval: () => boolean) {
 	const cwd = process.cwd();
 	const edit = createEditToolDefinition(cwd);
 	return defineTool({
@@ -239,7 +239,7 @@ function createHostEdit(pi: ExtensionAPI) {
 		exposure: "model-only",
 		executionMode: "sequential",
 		async execute(id, params, signal, onUpdate, ctx) {
-			if (!ctx.hasUI) throw new Error("Host edit denied: no interactive UI is available for approval");
+			if (needsApproval() && !ctx.hasUI) throw new Error("Host edit denied: no interactive UI is available for approval");
 			// Pi follows links. The dialog must show the file that changes.
 			const file = hostFile(params.path);
 			let original = Buffer.alloc(0);
@@ -250,7 +250,7 @@ function createHostEdit(pi: ExtensionAPI) {
 					const before = original.toString();
 					if (!Buffer.from(before).equals(original)) throw new Error("host_edit requires UTF-8 text");
 					const shown = escapeControls(target.replaceAll("\\", "\\\\")).replaceAll("\n", "\\u{a}");
-					const approved = await reviewHostChange(pi, ctx, {
+					const approved = !needsApproval() || await reviewHostChange(pi, ctx, {
 						title: "Allow edit on host?",
 						warning: "Writes to the host outside the sandbox.",
 						target: `File: ${shown}`,

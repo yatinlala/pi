@@ -18,7 +18,8 @@ Rebuild after changing image packages, guest scripts or build inputs. Restart Pi
 to load extension changes. Pi's normal session/resume behavior is unchanged.
 
 - `/vm off` runs standard tools directly on the host without approval. `/vm on`
-  restores guest routing. Both preserve the running VM.
+  restores guest routing. Both preserve the running VM. Claude stays in the guest, but its
+  host tools then need no approval.
 - `web_search(query, count?)` always runs in the guest. Search dependencies are
   installed at image build time, not on first use. Default 5 results, maximum 10.
 - `/vm` shows the active guest and disk. `/vm shell` attaches; `exit` returns to Pi.
@@ -102,6 +103,10 @@ offers them as an MCP server over its ACP connection to the guest, so they need 
 credential. They work only during a turn, and an interrupt closes the dialog. Tabs and subagents
 do not have them. Any guest process with `sudo` could interfere with Claude and send such a
 request, so review the command or diff itself, not its description.
+
+After `/vm off` Claude's host tools run without approval, and each message tells Claude so. Claude's
+process continues. A guest process that forges a request can then run commands on the host
+during a turn, so use `/vm off` only if you trust everything that runs in the guest.
 
 Claude follows Pi's thinking level, from low to max. Each Claude and Antigravity model starts at its
 level in `modelThinkingLevels` (`settings.json`), also in tabs and as a subagent.

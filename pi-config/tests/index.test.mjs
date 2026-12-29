@@ -36,6 +36,10 @@ writeFileSync(join(project, "AGENTS.md"), rules);
 const commands = [];
 const appended = [];
 let prompts = 0;
+/** The text blocks of the last prompt, and the results of the host tools that the agent then calls. */
+let sentText;
+let hostCalls = [];
+let hostResults = [];
 const ui = { theme: { fg: (_color, text) => text }, setStatus() {}, notify() {}, setWorkingMessage() {} };
 const vm = {
 	getHostPid: () => undefined,
@@ -46,15 +50,32 @@ const vm = {
 		if (options.stdin === true) {
 			// The ACP agent: record the instructions that each process starts with.
 			const reply = (id, result) => stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
+			let promptId;
+			const callHost = () => {
+				const call = hostCalls.shift();
+				if (!call) return reply(promptId, { stopReason: "end_turn" });
+				stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: "host", method: "mcp/message", params: { serverId: "host", method: "tools/call", params: call } })}\n`);
+			};
 			return {
 				stdout,
 				result: new Promise(() => {}),
 				kill: () => stdout.end(),
 				end: () => stdout.end(),
 				write(line) {
-					const { id, method, params } = JSON.parse(line);
+					const { id, method, params, result } = JSON.parse(line);
 					if (method === "session/new") appended.push(params._meta.systemPrompt.append);
-					if (method === "session/prompt") prompts++;
+					if (id === "host") {
+						hostResults.push(result.result);
+						callHost();
+						return true;
+					}
+					if (method === "session/prompt") {
+						prompts++;
+						sentText = params.prompt.map(({ text }) => text);
+						promptId = id;
+						callHost();
+						return true;
+					}
 					reply(id, method === "initialize" ? { protocolVersion: 1 } : { sessionId: "s", stopReason: "end_turn" });
 					return true;
 				},
@@ -119,6 +140,61 @@ test("Claude starts early with the complete instructions, and the first turn use
 		assert.equal(session.messages.at(-1).errorMessage, undefined);
 		assert.equal(prompts, 1);
 		assert.equal(appended.length, 1, "different instructions would restart Claude");
+	} finally {
+		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+		session.dispose();
+	}
+});
+
+test("Claude's host tools need approval until /vm off, and the switch keeps its process", async () => {
+	const modelRuntime = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false });
+	const services = await createAgentSessionServices({
+		cwd: project,
+		agentDir,
+		modelRuntime,
+		settingsManager: SettingsManager.inMemory(),
+		resourceLoaderOptions: { noExtensions: true, noSkills: true, extensionFactories: [gondolin] },
+	});
+	const { session } = await createAgentSessionFromServices({
+		services,
+		sessionManager: SessionManager.inMemory(project),
+		model: modelRuntime.getModel("claude-code", "opus"),
+	});
+	const file = join(project, "host.txt");
+	let dialogs = 0;
+	const turn = async () => {
+		writeFileSync(file, "old");
+		dialogs = 0;
+		hostResults = [];
+		hostCalls = [
+			{ name: "host_bash", arguments: { command: "echo from-host" } },
+			{ name: "host_edit", arguments: { path: file, edits: [{ oldText: "old", newText: "new" }] } },
+		];
+		await session.prompt("task");
+		assert.equal(session.messages.at(-1).errorMessage, undefined);
+		assert.equal(hostResults.length, 2);
+	};
+	const denied = async () => {
+		await turn();
+		assert.deepEqual(sentText, ["task"]);
+		assert.equal(dialogs, 2);
+		assert.ok(hostResults.every(({ isError }) => isError));
+		assert.equal(readFileSync(file, "utf8"), "old");
+	};
+	appended.length = 0;
+	try {
+		await session.bindExtensions({ uiContext: { ...ui, custom: async () => (dialogs++, false) }, commandContextActions: {}, mode: "tui" });
+		await denied();
+		await session.prompt("/vm off");
+		await turn();
+		assert.match(sentText[0], /^\[VM off\]/);
+		assert.deepEqual(sentText.slice(1), ["task"]);
+		assert.equal(dialogs, 0);
+		assert.equal(hostResults[0].content[0].text, "from-host\n");
+		assert.equal(readFileSync(file, "utf8"), "new");
+		await session.prompt("/vm on");
+		await denied();
+		assert.equal(appended.length, 1, "Claude did not restart");
 	} finally {
 		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 		session.dispose();

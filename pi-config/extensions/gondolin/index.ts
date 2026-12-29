@@ -7,7 +7,7 @@ import { type TSchema, Type } from "typebox";
 import { agentDisks, buildAgentDisks } from "./agent-disks.ts";
 import { agyInstalled, agyModels, installAgy, openAgy } from "./agy.ts";
 import { createClaudeRunner } from "./claude.mjs";
-import { createHostServer } from "./host-mcp.ts";
+import { createHostServer, VM_OFF_NOTICE } from "./host-mcp.ts";
 import { hostTools } from "../host-bash.ts";
 import { type Conversation, createClaudeBridge } from "./bridge.ts";
 import { writeGuestFile } from "./files.ts";
@@ -253,7 +253,9 @@ export default function (pi: ExtensionAPI) {
 				async prompt(blocks, model, signal, onUpdate, thinking) {
 					// The bearer must not outlive an abandoned turn.
 					const limit = AbortSignal.any([signal, AbortSignal.timeout(3_600_000)]);
-					await prompt(await ensureVm(), readClaudeToken(), blocks, limit, onUpdate, { model, append: append?.(), effort: thinking });
+					// In the prompt, because changed instructions would restart Claude.
+					const sent = host && !sandboxEnabled ? [{ type: "text" as const, text: VM_OFF_NOTICE }, ...blocks] : blocks;
+					await prompt(await ensureVm(), readClaudeToken(), sent, limit, onUpdate, { model, append: append?.(), effort: thinking });
 				},
 			};
 		};
@@ -297,7 +299,7 @@ export default function (pi: ExtensionAPI) {
 		});
 	}
 	if (claudeInstalled) {
-		const host = createHostServer(hostTools(pi), () => mainContext);
+		const host = createHostServer(hostTools(pi, () => sandboxEnabled), () => mainContext);
 		registerMain("claude-code", "Claude", (append, summary) => (summary ? openClaude("delegated", append) : openClaude("interactive", append, host))(), ["opus", "sonnet", "haiku"].map((id) => ({
 			id,
 			name: `Claude ${id[0].toUpperCase()}${id.slice(1)}`,
@@ -422,7 +424,7 @@ except DDGSException as error:
 				// Leave the guest running for searches and temporary mode switches.
 				sandboxEnabled = false;
 				showVmStatus(ctx);
-				ctx.ui.notify("Standard tools now run on the host without per-command approval. /vm on or reload restores sandboxing.", "warning");
+				ctx.ui.notify("Standard tools and Claude's host tools now run on the host without per-command approval. /vm on or reload restores sandboxing.", "warning");
 				return;
 			}
 			if (action === "on") {
