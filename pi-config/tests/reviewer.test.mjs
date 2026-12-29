@@ -30,7 +30,8 @@ beforeEach(() => {
 	dialogs = [];
 	entries = [];
 });
-const api = { events: { emit() {} }, appendEntry: (type, data) => entries.push({ type, ...data }) };
+const usage = { input: 120, output: 14, reasoning: 0, cacheRead: 1024 };
+const api = { on() {}, events: { emit() {} }, appendEntry: (type, data) => entries.push({ type, ...data }) };
 const ctx = {
 	hasUI: true,
 	mode: "rpc",
@@ -41,7 +42,7 @@ const ctx = {
 		complete: async (_model, { messages }, { signal }) => {
 			reviews.push(JSON.parse(messages[0].content));
 			const calls = (await answer(signal)).map((verdict) => ({ type: "toolCall", id: "v", name: "verdict", arguments: verdict }));
-			return { stopReason: calls.length ? "toolUse" : "stop", content: [{ type: "text", text: "I will do it." }, ...calls] };
+			return { usage, stopReason: calls.length ? "toolUse" : "stop", content: [{ type: "text", text: "I will do it." }, ...calls] };
 		},
 	},
 };
@@ -56,7 +57,38 @@ test("a command runs when the reviewer allows it, and the verdict is logged", as
 	assert.equal((await run(bash, { command: "echo hi" })).content[0].text, "hi\n");
 	assert.deepEqual(reviews, [{ history: [{ kind: "user", text: "task" }], cwd: project, action: { tool: "bash", input: "echo hi" } }]);
 	assert.deepEqual(dialogs, []);
-	assert.deepEqual(entries, [{ type: "host-review", tool: "bash", input: "echo hi", allow: true, reason: "Fine." }]);
+	const [{ durationMs, ...review }] = entries;
+	assert.ok(Number.isInteger(durationMs) && durationMs >= 0);
+	assert.deepEqual(review, { type: "host-review", tool: "bash", input: "echo hi", allow: true, reason: "Fine.", usage, decision: undefined });
+});
+
+test("only exact diagnostic commands skip the model", async () => {
+	assert.equal((await run(bash, { command: "pwd" })).content[0].text.trim(), project);
+	for (const input of ["uname", "uname -r", "uname -a", "uptime", "free -h"]) {
+		assert.equal(await gate({ tool: "bash", input }, approve, ctx), "unreviewed");
+	}
+	assert.deepEqual(reviews, []);
+	for (const command of ["pwd; true", "pwd\ntrue", "uname -r > out", "uptime | cat", "free -h $(true)", "sudo pwd"]) {
+		await assert.rejects(run(bash, { command }), /denied by user/);
+		assert.equal(reviews.at(-1).action.input, command);
+	}
+});
+
+test("only manual answers enter subsequent reviews, not model verdicts or tool output", async () => {
+	const branch = [];
+	const context = { ...ctx, sessionManager: { getBranch: () => branch } };
+	for (const decision of ["denied", "approved"]) {
+		approve = async () => decision === "approved";
+		const result = run(bash, { command: "echo hi" }, undefined, context);
+		if (decision === "denied") await assert.rejects(result, /denied by user/);
+		else await result;
+		const { type, ...data } = entries.at(-1);
+		assert.equal(data.decision, decision);
+		branch.push({ type: "custom", customType: type, data });
+	}
+	answer = async () => allow;
+	await run(bash, { command: "true" }, undefined, context);
+	assert.deepEqual(reviews.at(-1).history, ["denied", "approved"].map((decision) => ({ kind: "decision", decision, tool: "bash", input: "echo hi" })));
 });
 
 test("the user decides when the reviewer asks, is unclear or fails", async () => {
@@ -201,7 +233,33 @@ test("project files exclude siblings with the same prefix", () => {
 	assert.equal(isProjectFile("/a/.config/b/c.ts", "/a/.config/b"), true);
 });
 
-test("the history has the user's messages and the latest calls, without tool output or the agent's prose", () => {
+test("only complete proposals immediately preceding a reply provide context", () => {
+	const proposal = (text) => ({ type: "message", message: { role: "assistant", content: [{ type: "thinking", thinking: "private" }, { type: "text", text }] } });
+	const reply = { type: "message", message: { role: "user", content: "go ahead" } };
+	const review = (data) => ({ type: "custom", customType: "host-review", data });
+	assert.deepEqual(reviewHistory([
+		proposal("x".repeat(5000)), reply, proposal("Read the logs?"), reply, proposal("Unanswered"),
+		review({ allow: true, reason: "safe" }), review({ decision: "approved", tool: "bash", input: "x".repeat(5000) }),
+	]), [{ kind: "user", text: "go ahead" }, { kind: "assistant", text: "Read the logs?" }, { kind: "user", text: "go ahead" }]);
+});
+
+test("repeated searches do not displace prior writes or failed reads", () => {
+	const content = [
+		{ type: "toolCall", name: "write", arguments: { path: "script.sh", content: "echo hi" } },
+		{ type: "toolCall", id: "failed", name: "read", arguments: { path: "missing" } },
+		...Array.from({ length: 120 }, (_, n) => ({ type: "toolCall", name: "grep", arguments: { pattern: String(n) } })),
+	];
+	const history = reviewHistory([
+		{ type: "message", message: { role: "assistant", content } },
+		{ type: "message", message: { role: "toolResult", toolCallId: "failed", isError: true } },
+	]);
+	assert.equal(history[0].tool, "write");
+	assert.equal(history[1].failed, true);
+	assert.equal(history.length, 10);
+	assert.equal(JSON.parse(history[2].input).pattern, "112");
+});
+
+test("history keeps user messages and recent calls without tool output or intermediate prose", () => {
 	const message = (role, content) => ({ type: "message", message: { role, content } });
 	const call = (n) => ({ type: "toolCall", name: "bash", arguments: { command: String(n) } });
 	const history = reviewHistory([

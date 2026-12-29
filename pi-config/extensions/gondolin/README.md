@@ -41,15 +41,23 @@ to load extension changes. Pi's normal session/resume behavior is unchanged.
 
 ### Automatic review
 
-After `/vm auto`, `gpt-6-luna` on your ChatGPT plan (`/login openai-codex`) reviews every `bash` command, reads
+After `/vm auto`, `gpt-6-luna` on your ChatGPT plan (`/login openai-codex`) reviews `bash` commands, reads
 and searches outside the project, and the edits outside the project, to hidden files, and to `flake.nix` and `flake.lock`,
 which can run code on the host. Other project edits, reads in the project and your own `!` commands run without a review.
-The same applies to the host tools of Claude and Antigravity.
+The exact commands `pwd`, `uname`, `uname -r`, `uname -a`, `uptime` and `free -h` skip review. Extra arguments,
+pipelines and redirects still require review. The same rules apply to the host tools of Claude and Antigravity.
 
 An allowed action runs at once. For the others, and if the reviewer fails or needs more than 20 seconds, the approval
-dialog opens with its reason. The reviewer gets your messages and the agent's tool calls, also those of Claude and Antigravity,
-but not tool output or the agent's explanations, which could contain injected arguments. So it does not know what a script
-contains unless the agent wrote it, and it gets the text of an edit but not the rest of the file. The session file keeps each verdict as a `host-review` entry.
+dialog opens with its reason. Each `host-review` session entry records the verdict, review duration in milliseconds
+(excluding the dialog), token usage for valid verdicts and your decision if you answered a prompt.
+
+The reviewer gets your messages, up to 100 recent tool calls and up to 10 recent manual decisions on this branch.
+Only the last eight successful `read`, `grep`, `find` or `ls` calls count toward the 100, so repeated searches
+do not displace earlier edits.
+For your last four messages it also gets the preceding assistant response, so it can interpret replies like “go ahead”.
+Assistant text is context, not authorization. Prior approvals can cover equivalent read-only queries for the same task,
+not broader access. Responses and decision inputs over 4,000 characters are omitted rather than cut short.
+Tool output and private reasoning are excluded. The reviewer gets the requested edit, not the rest of the file.
 
 This reduces risk, but it is not a sandbox: the model can be wrong, and an allowed `npm test` runs whatever the project
 contains. The policy is in `reviewer.ts`. After changing it, run `bun pi-config/tests/check-reviewer.mjs` on the host.
