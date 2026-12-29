@@ -27,6 +27,10 @@ sandbox. Don't stop at missing tools.
 Before finishing, run relevant regression checks and verify the deliverable as
 the user would use it. Be explicit about anything you couldn't verify.
 
+## Host environment
+
+The host runs Arch Linux with Hyprland.
+
 ## Gondolin sandbox
 
 When sandboxing is enabled, use guest paths with standard tools. Host paths in
