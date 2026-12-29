@@ -104,7 +104,11 @@ credential. They work only during a turn, and an interrupt closes the dialog. Ta
 do not have them. Any guest process with `sudo` could interfere with Claude and send such a
 request, so review the command or diff itself, not its description.
 
-After `/vm off` Claude's host tools run without approval, and each message tells Claude so. Claude's
+Antigravity as the main model has the same tools under the same rules. agy has no MCP over ACP, so it sends
+its requests to `https://pi-host.invalid/mcp`. Gondolin passes them to Pi on the host, and they never reach a
+network. They need a random bearer, which other guest processes could read from agy.
+
+After `/vm off` these host tools run without approval, and each message tells the agent so. Its
 process continues. A guest process that forges a request can then run commands on the host
 during a turn, so use `/vm off` only if you trust everything that runs in the guest.
 

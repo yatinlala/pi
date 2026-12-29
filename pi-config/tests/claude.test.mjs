@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createClaudeRunner } from "../extensions/gondolin/claude.mjs";
-import { createHostServer } from "../extensions/gondolin/host-mcp.ts";
+import { createHostEndpoint, createHostServer } from "../extensions/gondolin/host-mcp.ts";
 import { hostTools } from "../extensions/host-bash.ts";
 import { createIdlePool } from "../extensions/gondolin/idle.mjs";
 
@@ -277,6 +277,38 @@ test("interactive turns allow guest tools once and delegated turns allow nothing
 		assert.deepEqual(received, outcomes, mode);
 		assert.deepEqual(modes, mode === "interactive" ? ["default"] : []);
 	}
+});
+
+test("host tools over HTTP need the bearer, approval and a running turn", async () => {
+	let decide = () => true;
+	const ctx = { hasUI: true, mode: "rpc", ui: { confirm: async (_title, _text, { signal }) => decide(signal) } };
+	const endpoint = createHostEndpoint(createHostServer(hostTools({ events: { emit() {} } }), () => ctx));
+	const { serverUrl: url, headers: { Authorization: authorization } } = endpoint.server;
+	const send = (message, headers = { authorization }) => endpoint.onRequest(new Request(url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", ...message }) }));
+	const bash = async () => (await (await send({ id: 1, method: "tools/call", params: { name: "host_bash", arguments: { command: "echo from-host" } } })).json()).result;
+
+	assert.equal(await endpoint.onRequest(new Request("https://api.anthropic.com/v1/messages")), undefined);
+	assert.equal((await send({ id: 1, method: "tools/list" }, {})).status, 403);
+	assert.equal((await send({ method: "notifications/roots/list_changed" })).status, 202);
+	const list = await (await send({ id: "a", method: "tools/list" })).json();
+	assert.equal(list.id, "a");
+	assert.deepEqual(list.result.tools.map(({ name }) => name), ["host_bash", "host_edit"]);
+	assert.match((await bash()).content[0].text, /only during a turn/);
+	await endpoint.during(signal, async () => assert.equal((await bash()).content[0].text, "from-host\n"));
+	assert.match((await bash()).content[0].text, /only during a turn/);
+
+	// The turn ends while the dialog is open.
+	const opened = Promise.withResolvers();
+	const answer = Promise.withResolvers();
+	decide = (dialog) => (opened.resolve(dialog), answer.promise);
+	let late;
+	await endpoint.during(signal, async () => {
+		late = bash();
+		await opened.promise;
+	});
+	assert.equal((await opened.promise).aborted, true);
+	answer.resolve(true);
+	assert.match((await late).content[0].text, /denied by user/, "a late approval does not run the command");
 });
 
 test("host tools need approval and a running turn, and cancelling the turn cancels the dialog", async () => {

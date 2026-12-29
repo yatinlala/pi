@@ -49,7 +49,7 @@ export function installAgy(): string | undefined {
 }
 
 // This empty file tells agy which kind of login it has. agy looks for it in ~/.gemini, also with --gemini-dir.
-const COPY_LOGIN = `mkdir -p "$0" ~/.gemini && tar -C "$0" -xf - && { [ ! -e "$0/antigravity-unified-session" ] || cp "$0/antigravity-unified-session" ~/.gemini/; }`;
+const COPY_LOGIN = `mkdir -p "$0/config" ~/.gemini && tar -C "$0" -xf - && { [ ! -e "$0/antigravity-unified-session" ] || cp "$0/antigravity-unified-session" ~/.gemini/; }`;
 
 // The login shell loads the project's approved direnv environment, as in Pi's bash tool.
 // Calling the loader directly keeps agy's glibc out of the environment of its commands.
@@ -64,12 +64,14 @@ type Options = {
 	instructions?: () => string;
 	/** Stops this conversation's process when many are idle. */
 	pool?: ReturnType<typeof createIdlePool>;
+	/** MCP servers by name, as in agy's mcp_config.json. */
+	mcpServers?: Record<string, object>;
 	login?: string;
 	env?: string[];
 };
 
 /** One Antigravity conversation in the guest. */
-export function openAgy(ensureVm: () => Promise<VM>, { readOnly = false, instructions = () => "", pool = createIdlePool(), login = LOGIN, env = [] }: Options = {}): Conversation {
+export function openAgy(ensureVm: () => Promise<VM>, { readOnly = false, instructions = () => "", pool = createIdlePool(), mcpServers, login = LOGIN, env = [] }: Options = {}): Conversation {
 	// Its login, rules and history.
 	const home = `/tmp/agy-${randomBytes(16).toString("hex")}`;
 	const agent = createAgentProcess(pool, async (session: string | undefined, rules: string) => {
@@ -81,6 +83,8 @@ export function openAgy(ensureVm: () => Promise<VM>, { readOnly = false, instruc
 			if (copied.exitCode !== 0) throw new Error(`Cannot copy the Antigravity login: ${copied.stderr}`);
 		}
 		await writeGuestFile(vm, `${home}/GEMINI.md`, rules);
+		// Not over ACP: agy then ends each tool call after three minutes.
+		if (mcpServers) await writeGuestFile(vm, `${home}/config/mcp_config.json`, JSON.stringify({ mcpServers }));
 		const argv = ["/usr/bin/env", ...env, ...(readOnly ? READ_ONLY : []), ...AGY, home];
 		return startAcp(vm, argv, { resume: session, metadata: undefined, permission: allowGuestTool });
 	});
@@ -149,6 +153,7 @@ function describeInput(name: string | undefined, input: NonNullable<AcpUpdate["r
 		case "read_file": return ["Read", { path, offset, limit: end && Number(end) - Number(offset ?? 1) + 1 }];
 		case "write_file": return ["Write", { path, content: input.Content }];
 		case "edit_file": return ["Edit", { path }];
+		case "call_mcp_tool": return [`mcp__${input.ServerName}__${input.ToolName}`, input.Arguments as AcpUpdate["rawInput"]];
 		default: return [name, input];
 	}
 }

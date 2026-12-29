@@ -7,7 +7,7 @@ import { type TSchema, Type } from "typebox";
 import { agentDisks, buildAgentDisks } from "./agent-disks.ts";
 import { agyInstalled, agyModels, installAgy, openAgy } from "./agy.ts";
 import { createClaudeRunner } from "./claude.mjs";
-import { createHostServer, VM_OFF_NOTICE } from "./host-mcp.ts";
+import { createHostEndpoint, createHostServer, VM_OFF_NOTICE } from "./host-mcp.ts";
 import { hostTools } from "../host-bash.ts";
 import { type Conversation, createClaudeBridge } from "./bridge.ts";
 import { writeGuestFile } from "./files.ts";
@@ -72,7 +72,7 @@ export default function (pi: ExtensionAPI) {
 		const agents = { ...(claudeInstalled ? { claude: claudeSource } : {}), ...(agySource ? { agy: agySource } : {}) };
 		storage ??= reserveDisk(localCwd);
 		const created = await boot(localCwd, storage.disk, mounts, {
-			onRequest: claude.onRequest,
+			onRequest: async (request) => (await hostEndpoint.onRequest(request)) ?? claude.onRequest(request),
 			// usage.ts reads the subscription's limits from the headers.
 			onResponse(response, request) {
 				if (new URL(request.url).origin === "https://api.anthropic.com") pi.events.emit("claude:reply", response.headers);
@@ -256,12 +256,15 @@ export default function (pi: ExtensionAPI) {
 				async prompt(blocks, model, signal, onUpdate, thinking) {
 					// The bearer must not outlive an abandoned turn.
 					const limit = AbortSignal.any([signal, AbortSignal.timeout(3_600_000)]);
-					// In the prompt, because changed instructions would restart Claude.
-					const sent = host && !sandboxEnabled ? [{ type: "text" as const, text: VM_OFF_NOTICE }, ...blocks] : blocks;
-					await prompt(await ensureVm(), readClaudeToken(), sent, limit, onUpdate, { model, append: append?.(), effort: thinking });
+					await prompt(await ensureVm(), readClaudeToken(), host ? withVmState(blocks) : blocks, limit, onUpdate, { model, append: append?.(), effort: thinking });
 				},
 			};
 		};
+	}
+
+	/** Tells an agent with host tools about /vm off. In the prompt, because changed instructions would restart the agent. */
+	function withVmState(blocks: Parameters<Conversation["prompt"]>[0]): typeof blocks {
+		return sandboxEnabled ? blocks : [{ type: "text", text: VM_OFF_NOTICE }, ...blocks];
 	}
 
 	// Claude and Antigravity as ordinary models of the main session.
@@ -301,8 +304,17 @@ export default function (pi: ExtensionAPI) {
 			},
 		});
 	}
+	const host = createHostServer(hostTools(pi, () => sandboxEnabled), () => mainContext);
+	const hostEndpoint = createHostEndpoint(host);
+	/** The main Antigravity conversation, which has the host tools. */
+	function openMainAgy(instructions: () => string): Conversation {
+		const agy = openAgy(ensureVm, { pool, instructions, mcpServers: { host: hostEndpoint.server } });
+		return {
+			...agy,
+			prompt: (blocks, model, signal, ...rest) => hostEndpoint.during(signal, () => agy.prompt(withVmState(blocks), model, signal, ...rest)),
+		};
+	}
 	if (claudeInstalled) {
-		const host = createHostServer(hostTools(pi, () => sandboxEnabled), () => mainContext);
 		registerMain("claude-code", "Claude", (append, summary) => (summary ? openClaude("delegated", append) : openClaude("interactive", append, host))(), ["opus", "sonnet", "haiku"].map((id) => ({
 			id,
 			name: `Claude ${id[0].toUpperCase()}${id.slice(1)}`,
@@ -312,7 +324,7 @@ export default function (pi: ExtensionAPI) {
 		})));
 	}
 	if (agyInstalled) {
-		registerMain("antigravity", "Antigravity", (append, summary) => openAgy(ensureVm, { pool, instructions: append, readOnly: summary }), Object.entries(agyModels).map(([id, name]) => ({
+		registerMain("antigravity", "Antigravity", (append, summary) => (summary ? openAgy(ensureVm, { pool, instructions: append, readOnly: true }) : openMainAgy(append)), Object.entries(agyModels).map(([id, name]) => ({
 			id,
 			name,
 			reasoning: true,
@@ -427,7 +439,7 @@ except DDGSException as error:
 				// Leave the guest running for searches and temporary mode switches.
 				sandboxEnabled = false;
 				showVmStatus(ctx);
-				ctx.ui.notify("Standard tools and Claude's host tools now run on the host without per-command approval. /vm on or reload restores sandboxing.", "warning");
+				ctx.ui.notify("Standard tools and the host tools of Claude and Antigravity now run on the host without per-command approval. /vm on or reload restores sandboxing.", "warning");
 				return;
 			}
 			if (action === "on") {

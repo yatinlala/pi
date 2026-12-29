@@ -7,8 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installAgy, openAgy } from "../extensions/gondolin/agy.ts";
 import { createClaudeBridge } from "../extensions/gondolin/bridge.ts";
+import { createHostEndpoint, createHostServer } from "../extensions/gondolin/host-mcp.ts";
 import { boot } from "../extensions/gondolin/machine.ts";
 import { ReadonlyProvider, RealFSProvider } from "../extensions/gondolin/node_modules/@earendil-works/gondolin/dist/src/index.js";
+import { hostTools } from "../extensions/host-bash.ts";
 
 const root = await mkdtemp(join(tmpdir(), "pi-agy-"));
 const project = join(root, "project");
@@ -28,9 +30,14 @@ const reply = (part) =>
 		`data: ${JSON.stringify({ candidates: [{ index: 0, content: { role: "model", parts: [part] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 } })}\n\n`,
 		{ headers: { "content-type": "text/event-stream" } },
 	);
+let approve = async () => true;
+const ui = { confirm: () => approve() };
+const endpoint = createHostEndpoint(createHostServer(hostTools({ events: { emit() {} } }), () => ({ hasUI: true, mode: "rpc", ui })));
 const httpHooks = {
 	// Never forward a request.
 	async onRequest(request) {
+		const host = await endpoint.onRequest(request);
+		if (host) return host;
 		if (!request.url.includes("streamGenerateContent")) return new Response("{}", { status: 404 });
 		const body = await request.json();
 		if (broken) return new Response("BROKEN", { status: 400 });
@@ -167,6 +174,29 @@ try {
 	assert.match(seen, /Implement/);
 	await writer.close();
 	console.log("PASS: thinking levels and new rules keep the conversation");
+
+	messages.length = 0;
+	const agy = openAgy(async () => vm, { login, env: key, mcpServers: { host: endpoint.server } });
+	const main = createClaudeBridge(() => ({ ...agy, prompt: (blocks, use, signal, ...rest) => endpoint.during(signal, () => agy.prompt(blocks, use, signal, ...rest)) }), "Antigravity");
+	const onHost = join(root, "host.txt");
+	await writeFile(onHost, "old\n");
+	const callHost = (ToolName, Arguments) => ["call_mcp_tool", { ServerName: "host", ToolName, Arguments }];
+	steps = [callHost("host_bash", { command: `cat ${onHost}` }), callHost("host_edit", { path: onHost, edits: [{ oldText: "old", newText: "new" }] }), "ON_HOST"];
+	const hosted = await ask(main, "Use the host");
+	assert.equal(hosted.answer.content.at(-1)?.text, "ON_HOST", hosted.answer.errorMessage);
+	assert.deepEqual(hosted.cards.map(({ name, failed }) => [name, failed]), [["claude_host_bash", false], ["claude_host_edit", false]]);
+	assert.equal(hosted.cards[0].args.command, `cat ${onHost}`);
+	assert.equal(hosted.cards[0].text, "old\n");
+	assert.equal(await readFile(onHost, "utf8"), "new\n");
+	assert.match(system, /# host\\nInstructions: instructions\.md\\nLazy:\\nhost_bash\\nhost_edit/);
+	approve = async () => false;
+	steps = [callHost("host_bash", { command: `rm ${onHost}` }), "DENIED"];
+	const denied = await ask(main, "Again");
+	assert.deepEqual(denied.cards.map(({ name, failed }) => [name, failed]), [["claude_host_bash", true]]);
+	assert.match(denied.cards[0].text, /denied by user/);
+	assert.equal(existsSync(onHost), true);
+	await main.close();
+	console.log("PASS: agy uses the host tools after approval");
 
 	broken = true;
 	const failed = await ask(bridge, "Fourth");

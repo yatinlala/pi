@@ -176,7 +176,7 @@ export default function (pi: ExtensionAPI) {
 	for (const tool of hostTools(pi)) pi.registerTool(tool);
 }
 
-/** The tools that run on the host after approval. Claude gets the same ones through gondolin/host-mcp.ts, without approval after /vm off. */
+/** The tools that run on the host after approval. Claude and Antigravity get the same ones through gondolin/host-mcp.ts, without approval after /vm off. */
 export const hostTools = (pi: ExtensionAPI, needsApproval = () => true) => [createHostBash(pi, needsApproval), createHostEdit(pi, needsApproval)] as ToolDefinition[];
 
 function createHostBash(pi: ExtensionAPI, needsApproval: () => boolean) {
