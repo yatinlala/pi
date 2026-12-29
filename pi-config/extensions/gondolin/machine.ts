@@ -72,6 +72,7 @@ export async function boot(project: string, disk: string, mounts: Record<string,
 	const approvals = path.join(path.dirname(disk), "direnv");
 	fs.mkdirSync(approvals, { recursive: true, mode: 0o700 });
 	const gitIdentity = ["user.name", "user.email"].map((key) => hostGitConfig(project, key));
+	const approved = approvedOnHost(project);
 	const vm = await VM.create({
 		sessionLabel: `pi ${path.basename(project)}`,
 		httpHooks,
@@ -82,12 +83,29 @@ export async function boot(project: string, disk: string, mounts: Record<string,
 		env: { XDG_CACHE_HOME: "/cache", RUSTUP_HOME: "/cache/rustup", CARGO_HOME: "/cache/cargo", NIX_SSL_CERT_FILE: "/run/gondolin/ca-certificates.crt" },
 		vfs: { mounts: { ...mounts, "/host/direnv": new RealFSProvider(approvals), "/host/nix/store": new ReadonlyProvider(new RealFSProvider("/nix/store")) } },
 	});
-	return initialize(vm, copyNixDatabase(), gitIdentity);
+	return initialize(vm, copyNixDatabase(), gitIdentity, approved);
 }
 
 /** The host's value of a git setting in `project`, or "" if it is unset. */
 function hostGitConfig(project: string, key: string): string {
 	return execFileSync("git", ["config", "--default", "", "--get", key], { cwd: project, encoding: "utf8" }).trim();
+}
+
+/** Whether the user has approved the project's current .envrc with direnv on the host. */
+function approvedOnHost(project: string): boolean {
+	// Without its own .envrc, direnv would report one from a parent directory, which the guest does not have.
+	if (!fs.existsSync(path.join(project, ".envrc"))) return false;
+	return isApproved(execFileSync("direnv", ["status", "--json"], { cwd: project, encoding: "utf8" }));
+}
+
+/** Whether `direnv status --json` found an approved .envrc. direnv reports 0 for approved, 1 for not approved and 2 for denied. */
+const isApproved = (status: string) => JSON.parse(status).state.foundRC?.allowed === 0;
+
+/** Whether the project has an .envrc that the guest does not load because nobody approved it. */
+export async function direnvBlocked(vm: VM): Promise<boolean> {
+	const result = await vm.exec(["/bin/sh", "-c", "[ ! -e .envrc ] || direnv status --json"], { cwd: "/workspace", signal: AbortSignal.timeout(10_000) });
+	if (result.exitCode !== 0) throw new Error(`direnv status failed: ${result.stderr}`);
+	return result.stdout !== "" && !isApproved(result.stdout);
 }
 
 // Nix ignores store files that its database does not list. A running host keeps
@@ -124,7 +142,7 @@ export async function versionMismatch(vm: VM): Promise<string | undefined> {
 // above. The guest layer starts empty on every boot, so it never refers to
 // packages that the host has since removed. Clients, including root, must use
 // the daemon: opening /nix as a plain local store would bypass the layering.
-async function initialize(vm: VM, packages: Buffer, gitIdentity: string[]) {
+async function initialize(vm: VM, packages: Buffer, gitIdentity: string[], approved: boolean) {
 	try {
 		await vm.fs.writeFile("/tmp/db.sqlite", packages);
 		await vm.fs.writeFile("/tmp/schema", fs.readFileSync("/nix/var/nix/db/schema"));
@@ -145,6 +163,7 @@ async function initialize(vm: VM, packages: Buffer, gitIdentity: string[]) {
 			chown pi:pi /cache
 			su-exec pi mkdir -p /cache/direnv/data
 			mount --bind /host/direnv /cache/direnv/data
+			[ -z "$3" ] || su-exec pi direnv allow /workspace
 			for dev in /sys/block/vd*; do
 				agent=$(cat "$dev/serial")
 				[ -z "$agent" ] || mount -o ro "/dev/\${dev##*/}" "/opt/$agent"
@@ -166,7 +185,7 @@ async function initialize(vm: VM, packages: Buffer, gitIdentity: string[]) {
 			done
 			# A real query: nix store info only does a handshake, without a working store.
 			timeout 10 su-exec pi nix path-info --all --store daemon >/dev/null || { cat /var/log/nix-daemon.log >&2; exit 1; }
-		`, "sh", ...gitIdentity]);
+		`, "sh", ...gitIdentity, approved ? "approved" : ""]);
 		if (setup.exitCode !== 0) throw new Error(`Guest setup failed: ${setup.stderr}`);
 		return vm;
 	} catch (error) {

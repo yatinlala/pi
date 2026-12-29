@@ -1,5 +1,6 @@
 // Linux host: node pi-config/tests/check-vm.mjs. Requires the pi-dev:nix image.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,9 +11,10 @@ const cacheHome = path.join(os.homedir(), '.cache');
 const root = fs.mkdtempSync(path.join(cacheHome, 'pi-machine-test-'));
 fs.symlinkSync(path.join(cacheHome, 'gondolin'), path.join(root, 'gondolin'));
 process.env.XDG_CACHE_HOME = root;
+process.env.XDG_DATA_HOME = path.join(root, 'data'); // The host's direnv approvals.
 process.env.GIT_CONFIG_GLOBAL = path.join(root, 'gitconfig');
 fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[user]\n\tname = Test O\'Name\n\temail = test@example.com\n');
-const { boot, reserveDisk } = await import('../extensions/gondolin/machine.ts');
+const { boot, direnvBlocked, reserveDisk } = await import('../extensions/gondolin/machine.ts');
 const { agentDisks, buildAgentDisks } = await import('../extensions/gondolin/agent-disks.ts');
 
 const project = path.join(root, 'project');
@@ -27,6 +29,7 @@ for (let i = 0; !agentDisks(agents).claude; i++) {
   await setTimeout(100);
 }
 
+let blocked;
 async function session(...commands) {
   const slot = reserveDisk(project);
   try {
@@ -39,6 +42,7 @@ async function session(...commands) {
       '/opt/claude': new ReadonlyProvider(new RealFSProvider(agents.claude)),
     }, undefined, agentDisks(agents));
     try {
+      blocked = await direnvBlocked(vm);
       await vm.fs.writeFile('/tmp/owned', 'test');
       let output;
       for (const command of commands) {
@@ -114,6 +118,7 @@ NIX
     nix build --offline --no-link --print-out-paths
     sync
   `);
+  assert.equal(blocked, false, 'the project had no .envrc');
   assert.match(output, /^\/nix\/store\/[a-z0-9]+-sandbox-probe$/);
   // A second guest of the project has another disk, but the same approved environments.
   const first = reserveDisk(project);
@@ -135,7 +140,13 @@ NIX
     test -f /cache/warm
     test ! -e ${output}
   `), '');
-  console.log('PASS: non-root RPC, agent disks, GNU tools, shared approvals, sudo, git identity, direnv, sandboxed build, Hyprland, exclusive slots, warm cache, fresh store and fresh root');
+  // The guest follows the host's approval of the current .envrc.
+  await session('test -z "$PROBE"');
+  assert.equal(blocked, true);
+  execFileSync('direnv', ['allow'], { cwd: project });
+  await session('test "$PROBE" = changed');
+  assert.equal(blocked, false);
+  console.log('PASS: non-root RPC, agent disks, GNU tools, shared and host approvals, sudo, git identity, direnv, sandboxed build, Hyprland, exclusive slots, warm cache, fresh store and fresh root');
 } finally {
   fs.rmSync(root, { recursive: true });
 }

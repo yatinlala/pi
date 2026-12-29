@@ -1,7 +1,7 @@
 # Pi development VM
 
 Linux x86-64 host: install Nix, QEMU (including virtio-gpu), sqlite3, e2fsprogs,
-util-linux, curl, uv and Node. From this directory:
+util-linux, direnv, curl, uv and Node. From this directory:
 
 ```sh
 npm ci --ignore-scripts
@@ -234,7 +234,10 @@ isolation. They reach the mounts through virtio-fs; Gondolin's slower fallback,
 sandboxfs, excludes non-root users. No host ownership changes are needed.
 
 Login shells load approved environments via direnv and nix-direnv. Inspect the
-project before `direnv allow`; host approvals are not imported. `/cache/direnv`
+project, then run `direnv allow` on the host: each guest start copies the approval of the
+current `.envrc`. Pi warns if the guest's is not approved. After a change to `.envrc`, approve
+it again and run `/vm reset`, or run `direnv allow` in the guest. A guest approval never
+applies to the host, and `direnv deny` on the host does not remove it. `/cache/direnv`
 holds guest approvals and layouts, not the host's `.direnv`. All guests of a project share the approvals
 (`direnv` beside its disks). Each disk has its own layouts, so the first load on a new one is slow. A new Bash call
 loads a newly approved environment. Use `direnv exec subdir …` for a nested

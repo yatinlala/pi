@@ -40,6 +40,8 @@ let prompts = 0;
 let sentText;
 let hostCalls = [];
 let hostResults = [];
+/** Whether the guest reports an .envrc that is not approved. */
+let blocked = false;
 const ui = { theme: { fg: (_color, text) => text }, setStatus() {}, notify() {}, setWorkingMessage() {} };
 const vm = {
 	getHostPid: () => undefined,
@@ -95,6 +97,7 @@ const vm = {
 const extension = resolve(import.meta.dirname, "../extensions/gondolin");
 mock.module(join(extension, "machine.ts"), () => ({
 	boot: async () => vm,
+	direnvBlocked: async () => blocked,
 	reserveDisk: () => ({ disk: "", release() {} }),
 	versionMismatch: async () => undefined,
 }));
@@ -201,7 +204,9 @@ test("Claude's host tools need approval until /vm off, and the switch keeps its 
 	}
 });
 
-test("the prompt has guest paths until /vm off", async () => {
+test("the prompt has guest paths until /vm off, and Pi warns about a blocked .envrc", async () => {
+	blocked = true;
+	const notices = [];
 	const core = createFauxCore({});
 	const modelRuntime = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false });
 	const { api, id, ...model } = core.getModel();
@@ -225,8 +230,9 @@ test("the prompt has guest paths until /vm off", async () => {
 	};
 	core.setResponses([reply, reply]);
 	try {
-		await session.bindExtensions({ uiContext: ui, commandContextActions: {} });
+		await session.bindExtensions({ uiContext: { ...ui, notify: (text) => notices.push(text) }, commandContextActions: {} });
 		await session.prompt("task");
+		await until(() => notices.some((text) => text.includes(".envrc, because it is not approved")));
 		assert.equal(session.messages.at(-1).errorMessage, undefined);
 		assert.ok(sent[0].includes(`<cwd>\n/workspace (Gondolin VM; host workspace mounted from ${project})\n</cwd>`));
 		assert.match(sent[0], /<location>\/pi-config\/skills\/probe\/SKILL.md<\/location>/);
@@ -238,6 +244,7 @@ test("the prompt has guest paths until /vm off", async () => {
 		assert.ok(sent[1].includes(`<location>${join(agentDir, "skills/probe/SKILL.md")}</location>`));
 		assert.match(sent[1], /<sandbox>\nSandbox mode: DISABLED/);
 	} finally {
+		blocked = false;
 		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 		session.dispose();
 	}

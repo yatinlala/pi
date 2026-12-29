@@ -16,7 +16,7 @@ import { GUEST_CONFIG, GUEST_PI, GUEST_WORKSPACE, isInsideHostPath, piConfigDir,
 import { registerSubagents } from "./subagents.ts";
 import { importClipboardFiles } from "./clipboard.ts";
 import { createIdlePool } from "./idle.mjs";
-import { boot, reserveDisk, versionMismatch } from "./machine.ts";
+import { boot, direnvBlocked, reserveDisk, versionMismatch } from "./machine.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { type Api, type AssistantMessageEventStream, getCurrentSystemPrompt, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
@@ -113,14 +113,15 @@ export default function (pi: ExtensionAPI) {
 		// Boot while the user types: everything that needs the guest waits for it.
 		ensureVm(ctx).then(
 			async (started) => {
-				// The VM is already usable. Nothing waits for this check.
+				// The VM is already usable. Nothing waits for these checks.
 				try {
+					if (await direnvBlocked(started)) ctx.ui.notify("The VM does not load this project's .envrc, because it is not approved. Read it, then run direnv allow on the host and /vm reset.", "warning");
 					const mismatch = await versionMismatch(started);
 					if (mismatch) ctx.ui.notify(mismatch, "warning");
 				} catch (error) {
 					// The VM was stopped or replaced meanwhile: nothing to report.
 					if (vm !== started) return;
-					ctx.ui.notify(`Cannot compare host and VM Nix versions: ${error instanceof Error ? error.message : error}`, "warning");
+					ctx.ui.notify(`Cannot check the VM's direnv approval and Nix version: ${error instanceof Error ? error.message : error}`, "warning");
 				}
 			},
 			(error) => {
