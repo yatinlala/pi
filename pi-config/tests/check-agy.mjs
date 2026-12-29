@@ -186,7 +186,7 @@ try {
 	assert.equal(hosted.answer.content.at(-1)?.text, "ON_HOST", hosted.answer.errorMessage);
 	assert.deepEqual(hosted.cards.map(({ name, failed }) => [name, failed]), [["claude_host_bash", false], ["claude_host_edit", false]]);
 	assert.equal(hosted.cards[0].args.command, `cat ${onHost}`);
-	assert.equal(hosted.cards[0].text, "old\n");
+	assert.equal(hosted.cards[0].text, "old\n\n[Approved by user]");
 	assert.equal(await readFile(onHost, "utf8"), "new\n");
 	assert.match(system, /# host\\nInstructions: instructions\.md\\nLazy:\\nhost_bash\\nhost_edit/);
 	approve = async () => false;

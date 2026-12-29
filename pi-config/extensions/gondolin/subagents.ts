@@ -10,6 +10,7 @@ import {
 	createAgentSessionFromServices,
 	createAgentSessionRuntime,
 	createAgentSessionServices,
+	defineTool,
 	type ExtensionAPI,
 	type ExtensionContext,
 	type ExtensionFactory,
@@ -178,7 +179,7 @@ export function registerSubagents(
 		return `Started ${label}. The result will arrive automatically.`;
 	}
 
-	pi.registerTool({
+	const subagent = defineTool({
 		name: "subagent",
 		label: "Subagent",
 		promptSnippet: "Only delegate when the user asks: reviews or implementation to Pi, Claude Code or Antigravity",
@@ -216,7 +217,7 @@ export function registerSubagents(
 		},
 	});
 
-	pi.registerTool({
+	const subagentModels = defineTool({
 		name: "subagent_models",
 		label: "Subagent models",
 		description:
@@ -242,6 +243,9 @@ export function registerSubagents(
 			};
 		},
 	});
+
+	const tools = [subagent, subagentModels] as ToolDefinition[];
+	for (const tool of tools) pi.registerTool(tool);
 
 	/** Commands and shortcuts of one tab. `id` is unset in main. */
 	function registerTabCommands(api: ExtensionAPI, main: () => ExtensionContext, id?: string) {
@@ -322,10 +326,10 @@ export function registerSubagents(
 	pi.events.on("slop:review", () => tabs.update(undefined, true));
 	registerTabCommands(pi, () => context);
 
-	/** Close every tab and conversation, for example because the VM stops. */
+	/** Closes every tab and conversation, for example because the VM stops. `tools` are also for Claude and Antigravity as the main model. */
 	return Object.assign(async () => {
 		await Promise.all([...sessions.values()].map(remove));
-	}, { remote });
+	}, { remote, tools });
 }
 
 function describeModel(agent: Backend, model: Model) {

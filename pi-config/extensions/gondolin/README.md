@@ -17,6 +17,11 @@ either, Pi builds its new disk in the background. Until that is ready, guests us
 Rebuild after changing image packages, guest scripts or build inputs. Restart Pi or `/reload`
 to load extension changes. Pi's normal session/resume behavior is unchanged.
 
+- `/vm auto` runs standard tools on the host too, but a second model first reviews what they do.
+  See [Automatic review](#automatic-review).
+- `/vm on`, `auto` and `off` also work during a turn. A Pi model finishes its current step in the old mode, because
+  guest and host paths differ; the footer shows `VM: on → auto` until then. Claude and Antigravity switch at once.
+  A running command continues. The approval dialog can also approve and switch to `/vm auto`.
 - `/vm off` runs standard tools directly on the host without approval. `/vm on`
   restores guest routing. Both preserve the running VM. Claude stays in the guest, but its
   host tools then need no approval.
@@ -33,6 +38,21 @@ to load extension changes. Pi's normal session/resume behavior is unchanged.
   `$XDG_CACHE_HOME/pi-gondolin/projects` (default `~/.cache/pi-gondolin`). A
   canonical project path selects a pool; overlapping sessions use separate disks.
   Stop Pi before removing unused disks.
+
+### Automatic review
+
+After `/vm auto`, `gpt-6-luna` on your ChatGPT plan (`/login openai-codex`) reviews every `bash` command, reads
+and searches outside the project, and the edits outside the project, to hidden files, and to `flake.nix` and `flake.lock`,
+which can run code on the host. Other project edits, reads in the project and your own `!` commands run without a review.
+The same applies to the host tools of Claude and Antigravity.
+
+An allowed action runs at once. For the others, and if the reviewer fails or needs more than 20 seconds, the approval
+dialog opens with its reason. The reviewer gets your messages and the agent's tool calls, also those of Claude and Antigravity,
+but not tool output or the agent's explanations, which could contain injected arguments. So it does not know what a script
+contains unless the agent wrote it, and it gets the text of an edit but not the rest of the file. The session file keeps each verdict as a `host-review` entry.
+
+This reduces risk, but it is not a sandbox: the model can be wrong, and an allowed `npm test` runs whatever the project
+contains. The policy is in `reviewer.ts`. After changing it, run `bun pi-config/tests/check-reviewer.mjs` on the host.
 
 ## Subagents
 
@@ -94,15 +114,16 @@ Each conversation has its own copy of the login, settings and history, until the
 Opus, Sonnet and Haiku appear in the model selector as `claude-code`. Enter uses
 one for this session; Ctrl+S also makes it the default. Claude Code then runs in
 the guest with its own tools and Pi displays the calls. It gets `APPEND_SYSTEM.md`
-and the project's `AGENTS.md`. Pi's other tools, such as `web_search` and
-`subagent`, and Pi's skills are not available to it. It stays in the guest with
+and the project's `AGENTS.md`. Pi's other tools, such as `web_search`, and Pi's skills are not available to it. It stays in the guest with
 `/vm off`.
 
-It can also use `host_bash` and `host_edit`, with the same approval dialog as Pi's models. Pi
-offers them as an MCP server over its ACP connection to the guest, so they need no port or
+It can also use `host_bash` and `host_edit`, with the same approval dialog as Pi's models, and `subagent` and
+`subagent_models`, which need no approval. The result of a background subagent reaches it when its turn ends. Pi
+offers these tools as an MCP server over its ACP connection to the guest, so they need no port or
 credential. They work only during a turn, and an interrupt closes the dialog. Tabs and subagents
 do not have them. Any guest process with `sudo` could interfere with Claude and send such a
-request, so review the command or diff itself, not its description.
+request, so review the command or diff itself, not its description. It could also start subagents, which use your
+subscriptions and send project files to their providers.
 
 Antigravity as the main model has the same tools under the same rules. agy has no MCP over ACP, so it sends
 its requests to `https://pi-host.invalid/mcp`. Gondolin passes them to Pi on the host, and they never reach a
@@ -110,7 +131,7 @@ network. They need a random bearer, which other guest processes could read from 
 
 After `/vm off` these host tools run without approval, and each message tells the agent so. Its
 process continues. A guest process that forges a request can then run commands on the host
-during a turn, so use `/vm off` only if you trust everything that runs in the guest.
+during a turn, so use `/vm off` only if you trust everything that runs in the guest. After `/vm auto` such a request is reviewed.
 
 Claude follows Pi's thinking level, from low to max. Each Claude and Antigravity model starts at its
 level in `modelThinkingLevels` (`settings.json`), also in tabs and as a subagent.

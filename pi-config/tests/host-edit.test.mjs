@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import hostBash from '../extensions/host-bash.ts';
+import hostBash, { hostTools } from '../extensions/host-bash.ts';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pi-host-edit-')));
 process.env.PI_CODING_AGENT_DIR = path.join(root, 'agent');
@@ -78,6 +78,17 @@ try {
   await assert.rejects(answer(press(['\x1b[D', '\r'])), /denied by user/);
   await assert.rejects(answer(press(['\r'], 20)), /denied by user/);
   assert.equal(content(), 'one\ntwo\nthree\n');
+
+  // A gate can offer a third choice, which approves and switches to /vm auto.
+  let switched = 0;
+  const [offering] = hostTools({ events: { emit() {} } }, async (_action, ask) => (await ask({ auto: () => switched++ })) && 'user');
+  const offer = (keys) => offering.execute('id', { command: 'true' }, undefined, undefined, { cwd: root, hasUI: true, mode: 'tui', ui: { custom: press(keys, 80) } });
+  await offer(['\r']);
+  assert.equal(switched, 0);
+  await offer(['\x1b[C', '\x1b[C', '\r']);
+  assert.equal(switched, 1);
+  await assert.rejects(offer(['\x1b[C', '\x1b[D', '\x1b[D', '\r']), /denied by user/);
+  assert.equal(switched, 1);
 
   // The dialog shows the file behind a link.
   reset();

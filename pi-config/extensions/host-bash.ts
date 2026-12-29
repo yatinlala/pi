@@ -3,16 +3,47 @@
  *
  * The tool is available to the agent, but every command runs only after the
  * user approves that exact invocation. Non-interactive sessions fail closed.
+ * gondolin/index.ts passes another gate for /vm auto and /vm off.
  */
 
-import { constants, realpathSync } from "node:fs";
-import { access, readFile, writeFile } from "node:fs/promises";
+import { constants, existsSync, lstatSync, realpathSync } from "node:fs";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
-import { createBashTool, createEditToolDefinition, defineTool, type EditOperations, type ExtensionAPI, type ExtensionContext, generateDiffString, generateUnifiedPatch, type Theme, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { fileURLToPath } from "node:url";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { type AgentToolResult, createBashTool, createEditToolDefinition, createWriteToolDefinition, defineTool, type EditOperations, type ExtensionAPI, type ExtensionContext, generateDiffString, generateUnifiedPatch, type Theme, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { matchesKey, ScrollView, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { Type } from "typebox";
+import { type TSchema, Type } from "typebox";
 import { diffRows } from "./compact-tool-calls.ts";
 import { GUEST_CONFIG, piConfigDir } from "./gondolin/paths.ts";
+
+/**
+ * What is about to run. `input` is the exact command or request, `file` the real path that it changes or reads.
+ * It never has text that only the file contains: the reviewer gets it before the user decides.
+ */
+export type HostAction = { tool: "bash"; input: string } | { tool: "edit" | "write" | ReadTool; input: string; file: string };
+type ReadTool = "read" | "grep" | "find" | "ls";
+/** Who allowed an action, or false if it must not run. */
+export type Approval = "user" | "reviewer" | "unreviewed" | false;
+type AskOptions = {
+	/** Why the reviewer of /vm auto did not allow the action. */
+	concern?: string;
+	/** Adds a choice that approves the action and calls this to switch to /vm auto. */
+	auto?: () => void;
+};
+/** Decides whether an action runs. `ask` opens the approval dialog. */
+export type Gate = (action: HostAction, ask: (options?: AskOptions) => Promise<boolean>, ctx: ExtensionContext, signal?: AbortSignal) => Promise<Approval>;
+const askUser: Gate = async (_action, ask) => (await ask()) && "user";
+
+/** Ends each result, so that the agent does not have to guess who allowed the action. */
+const approvalNote = (approval: Approval) =>
+	approval === "user" ? "[Approved by user]" : approval === "reviewer" ? "[Allowed by reviewer]" : undefined;
+
+function withNote<T>(result: AgentToolResult<T>, approval: Approval): AgentToolResult<T> {
+	const text = approvalNote(approval);
+	return text ? { ...result, content: [...result.content, { type: "text", text }] } : result;
+}
 
 const segmenter = new Intl.Segmenter();
 const purposeField = Type.Optional(Type.String({
@@ -83,21 +114,36 @@ function commandRows(command: string, width: number, theme: Theme): string[] {
 	return rows;
 }
 
-async function reviewHostChange(pi: ExtensionAPI, ctx: ExtensionContext, review: {
+type Review = AskOptions & {
 	title: string; target: string; preview: string; rowLabel: string; description?: string;
 	/** Shown in the TUI in place of `preview`, which goes to remote clients. */
 	diff?: string;
-}, signal?: AbortSignal) {
-	const { title, target, preview, rowLabel, description, diff } = review;
-	const intent = escapeControls(description?.replace(/\s+/gu, " ").trim() ?? "");
+};
+
+let lastReview: Promise<unknown> = Promise.resolve();
+/** Shows one dialog at a time: parallel calls would stack them, and the phone shows only one. */
+function reviewHostChange(pi: ExtensionAPI, ctx: ExtensionContext, review: Review, signal?: AbortSignal): Promise<boolean> {
+	if (!ctx.hasUI) throw new Error("Host action denied: no interactive UI is available for approval");
+	const answer = lastReview.then(() => showReview(pi, ctx, review, signal));
+	lastReview = answer.catch(() => {});
+	return answer;
+}
+
+async function showReview(pi: ExtensionAPI, ctx: ExtensionContext, review: Review, signal?: AbortSignal): Promise<boolean> {
+	const { title, target, preview, rowLabel, diff, auto } = review;
+	const oneLine = (text = "") => escapeControls(text.replace(/\s+/gu, " ").trim());
+	const intent = oneLine(review.description);
+	const concern = review.concern && `Reviewer: ${oneLine(review.concern)}`;
+	const summary = [...(intent ? [intent] : []), ...(concern ? [concern] : []), target, "", preview].join("\n");
 	if (signal?.aborted) return false;
 	// RPC clients still use the ordinary confirmation protocol; they cannot render custom TUI.
 	if (ctx.mode === "rpc") {
-		return ctx.ui.confirm(title, [...(intent ? [intent] : []), target, "", preview].join("\n"), { signal });
+		return ctx.ui.confirm(title, summary, { signal });
 	}
 	return ctx.ui.custom<boolean>((tui, theme, keys, done) => {
 		// Enter approves by default, but only while the change is on screen (`reviewable`).
-		let approve = true;
+		const labels = [" Deny ", " Approve ", ...(auto ? [" Approve and switch to /vm auto "] : [])];
+		let selected = 1;
 		let reviewable = false;
 		let cachedWidth = 0;
 		let rows: string[] = [];
@@ -120,13 +166,13 @@ async function reviewHostChange(pi: ExtensionAPI, ctx: ExtensionContext, review:
 			pi.events.emit('slop:review-end', id);
 			done(allow === true && !signal?.aborted);
 		};
-		pi.events.emit('slop:review', { id, text: [title, ...(intent ? [intent] : []), target, '', preview].join('\n'), decide: finish });
+		pi.events.emit('slop:review', { id, text: `${title}\n${summary}`, decide: finish });
 		const cancel = () => finish(false);
 		signal?.addEventListener("abort", cancel, { once: true });
 		return {
 			render(outerWidth: number): string[] {
 				const width = Math.max(1, outerWidth - 4);
-				const header = [theme.fg("warning", title), ...(intent ? [theme.bold(intent)] : []), target]
+				const header = [theme.fg("warning", title), ...(intent ? [theme.bold(intent)] : []), ...(concern ? [theme.fg("warning", concern)] : []), target]
 					.flatMap((line) => wrapTextWithAnsi(line, width));
 				const height = Math.min(34, tui.terminal.rows - 4) - header.length - 6;
 				reviewable = width >= 24 && height >= 1;
@@ -136,8 +182,7 @@ async function reviewHostChange(pi: ExtensionAPI, ctx: ExtensionContext, review:
 				const start = view.scrollTop;
 				const end = start + view.viewportHeight;
 				const status = truncateToWidth(`${rowLabel} ${start + 1}–${end} of ${all.length}`, width);
-				const action = (label: string, selected: boolean) => selected ? theme.inverse(label) : theme.fg("muted", label);
-				const choices = `${action(" Deny ", !approve)}  ${action(" Approve ", approve)}`;
+				const choices = labels.map((label, index) => index === selected ? theme.inverse(label) : theme.fg("muted", label)).join("  ");
 				const edge = (text: string) => theme.fg("warning", text);
 				const rule = "─".repeat(width + 2);
 				const panel = (text: string) => theme.bg("toolPendingBg", text);
@@ -150,12 +195,15 @@ async function reviewHostChange(pi: ExtensionAPI, ctx: ExtensionContext, review:
 			},
 			handleInput(data: string) {
 				if (keys.matches(data, "tui.select.cancel")) cancel();
-				else if (keys.matches(data, "tui.select.confirm")) finish(reviewable && approve);
+				else if (keys.matches(data, "tui.select.confirm")) {
+					if (reviewable && selected === 2) auto?.();
+					finish(reviewable && selected > 0);
+				}
 				else if (reviewable && (matchesKey(data, "h") || matchesKey(data, "left"))) {
-					approve = false;
+					selected = Math.max(0, selected - 1);
 					tui.requestRender();
 				} else if (reviewable && (matchesKey(data, "l") || matchesKey(data, "right"))) {
-					approve = true;
+					selected = Math.min(labels.length - 1, selected + 1);
 					tui.requestRender();
 				} else if (matchesKey(data, "k") || matchesKey(data, "up")) view.scrollBy(-1);
 				else if (matchesKey(data, "j") || matchesKey(data, "down")) view.scrollBy(1);
@@ -176,10 +224,10 @@ export default function (pi: ExtensionAPI) {
 	for (const tool of hostTools(pi)) pi.registerTool(tool);
 }
 
-/** The tools that run on the host after approval. Claude and Antigravity get the same ones through gondolin/host-mcp.ts, without approval after /vm off. */
-export const hostTools = (pi: ExtensionAPI, needsApproval = () => true) => [createHostBash(pi, needsApproval), createHostEdit(pi, needsApproval)] as ToolDefinition[];
+/** The tools that run on the host after approval. Claude and Antigravity get the same ones through gondolin/host-mcp.ts. */
+export const hostTools = (pi: ExtensionAPI, gate = askUser) => [createHostBash(pi, gate), createHostEdit(pi, gate)] as ToolDefinition[];
 
-function createHostBash(pi: ExtensionAPI, needsApproval: () => boolean) {
+function createHostBash(pi: ExtensionAPI, gate: Gate) {
 	const hostCwd = process.cwd();
 	const hostBash = createBashTool(hostCwd);
 	return defineTool({
@@ -196,31 +244,118 @@ function createHostBash(pi: ExtensionAPI, needsApproval: () => boolean) {
 			"Provide a short description of what the command will do for the approval dialog.",
 		],
 		async execute(id, params, signal, onUpdate, ctx) {
-			if (needsApproval() && !ctx.hasUI) {
-				throw new Error("Host command denied: no interactive UI is available for approval");
-			}
-
-			const approved = !needsApproval() || await reviewHostChange(pi, ctx, {
+			const approved = await gate({ tool: "bash", input: params.command }, (options) => reviewHostChange(pi, ctx, {
 				title: "Allow command on host?",
 				target: `Working directory: ${escapeControls(hostCwd).replaceAll("\n", "\\u{a}")}`,
 				preview: escapeControls(params.command.replaceAll("\\", "\\\\")),
 				rowLabel: "Command rows",
 				description: params.description,
-			}, signal);
+				...options,
+			}, signal), ctx, signal);
 			if (!approved || signal?.aborted) throw new Error("Host command denied by user");
 
-			return hostBash.execute(id, { command: params.command, timeout: params.timeout }, signal, onUpdate);
+			try {
+				return withNote(await hostBash.execute(id, { command: params.command, timeout: params.timeout }, signal, onUpdate), approved);
+			} catch (error) {
+				// A timeout or an interrupt. A nonzero exit is a result.
+				const note = approvalNote(approved);
+				if (note && error instanceof Error) error.message += `\n\n${note}`;
+				throw error;
+			}
 		},
 	});
 }
 
-/** The real host path of `input`. `/pi-config` is where the guest has the Pi config directory. */
-function hostFile(input: string): string {
-	return realpathSync(input.startsWith(`${GUEST_CONFIG}/`) ? path.join(piConfigDir(), input.slice(GUEST_CONFIG.length)) : path.resolve(input));
+/** `/pi-config` is where the guest has the Pi config directory. */
+const hostPath = (input: string) => input.startsWith(`${GUEST_CONFIG}/`) ? path.join(piConfigDir(), input.slice(GUEST_CONFIG.length)) : input;
+
+/** The real path that a write to `target` creates or changes. */
+function realTarget(target: string): string {
+	if (existsSync(target)) return realpathSync(target);
+	if (lstatSync(target, { throwIfNoEntry: false })) throw new Error(`${target} is a broken link`);
+	return path.join(realTarget(path.dirname(target)), path.basename(target));
+}
+
+/** Passes the change of `target` from `original` to `content` through the gate, then writes it. */
+async function changeFile(pi: ExtensionAPI, gate: Gate, ctx: ExtensionContext, change: {
+	action: Extract<HostAction, { file: string }>; target: string; original: Buffer | undefined; content: string; description?: string;
+}, signal?: AbortSignal): Promise<Approval> {
+	const { action, target, original, content, description } = change;
+	const { tool, file } = action;
+	const before = original?.toString() ?? "";
+	const shown = escapeControls(file.replaceAll("\\", "\\\\")).replaceAll("\n", "\\u{a}");
+	const approved = await gate(action, (options) => reviewHostChange(pi, ctx, {
+		title: `Allow ${tool} on host?`,
+		target: `File: ${shown}`,
+		preview: displayPatch(generateUnifiedPatch(shown, before, content)),
+		diff: displayPatch(generateDiffString(before, content).diff),
+		rowLabel: "Diff rows",
+		description,
+		...options,
+	}, signal), ctx, signal);
+	if (!approved || signal?.aborted) throw new Error("Host edit denied by user");
+	const current = existsSync(file) ? await readFile(file) : undefined;
+	if (realTarget(target) !== file || !(original && current ? original.equals(current) : original === current)) {
+		throw new Error("Host file changed after preview; review the edit again");
+	}
+	await mkdir(path.dirname(file), { recursive: true });
+	signal?.throwIfAborted();
+	await writeFile(file, content, { flag: constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW });
+	return approved;
+}
+
+/** `tool`, one of Pi's read tools, behind the gate. Only /vm auto uses it. */
+export function createHostRead<T extends TSchema, D>(pi: ExtensionAPI, gate: Gate, tool: AgentTool<T, D>): ToolDefinition {
+	const name = tool.name as ReadTool;
+	return {
+		...tool,
+		async execute(id, params, signal, onUpdate, ctx) {
+			const { path: input = "." } = params as { path?: string };
+			// The same spellings that Pi's tools accept.
+			const target = input === "~" || input.startsWith("~/") ? path.join(homedir(), input.slice(1))
+				: input.startsWith("file://") ? fileURLToPath(input) : path.resolve(input);
+			const file = realTarget(target);
+			const request = { ...(params as object), path: file };
+			const approved = await gate({ tool: name, input: JSON.stringify(request), file }, (options) => reviewHostChange(pi, ctx, {
+				title: `Allow ${name} on host?`,
+				target: `Path: ${escapeControls(file.replaceAll("\\", "\\\\")).replaceAll("\n", "\\u{a}")}`,
+				preview: escapeControls(JSON.stringify(params, null, 2)),
+				rowLabel: "Request rows",
+				...options,
+			}, signal), ctx, signal);
+			if (!approved || signal?.aborted) throw new Error(`Host ${name} denied by user`);
+			return withNote(await tool.execute(id, request as Parameters<typeof tool.execute>[1], signal, onUpdate), approved);
+		},
+	} as ToolDefinition;
+}
+
+/** Pi's write tool on the host, behind the gate. Only /vm auto uses it. */
+export function createHostWrite(pi: ExtensionAPI, gate: Gate) {
+	const cwd = process.cwd();
+	const write = createWriteToolDefinition(cwd);
+	return defineTool({
+		...write,
+		async execute(id, params, signal, onUpdate, ctx) {
+			let approval: Approval = false;
+			const operations = {
+				// changeFile creates the directory after approval.
+				mkdir: async () => {},
+				async writeFile(target: string, content: string) {
+					const file = realTarget(target);
+					const original = existsSync(file) ? await readFile(file) : undefined;
+					approval = await changeFile(pi, gate, ctx, {
+						action: { tool: "write", input: JSON.stringify({ file, content, replacesExistingFile: original !== undefined }), file },
+						target, original, content,
+					}, signal);
+				},
+			};
+			return withNote(await createWriteToolDefinition(cwd, { operations }).execute(id, params, signal, onUpdate, ctx), approval);
+		},
+	});
 }
 
 /** Pi's edit tool on the host. Its write step first shows the diff and waits for approval. */
-function createHostEdit(pi: ExtensionAPI, needsApproval: () => boolean) {
+function createHostEdit(pi: ExtensionAPI, gate: Gate) {
 	const cwd = process.cwd();
 	const edit = createEditToolDefinition(cwd);
 	return defineTool({
@@ -237,33 +372,25 @@ function createHostEdit(pi: ExtensionAPI, needsApproval: () => boolean) {
 		exposure: "model-only",
 		executionMode: "sequential",
 		async execute(id, params, signal, onUpdate, ctx) {
-			if (needsApproval() && !ctx.hasUI) throw new Error("Host edit denied: no interactive UI is available for approval");
 			// Pi follows links. The dialog must show the file that changes.
-			const file = hostFile(params.path);
+			let file = "";
 			let original = Buffer.alloc(0);
+			let approval: Approval = false;
 			const operations: EditOperations = {
 				access: (target) => access(target, constants.R_OK | constants.W_OK),
-				readFile: async (target) => (original = await readFile(target)),
+				async readFile(target) {
+					file = realpathSync(target);
+					return (original = await readFile(file));
+				},
 				async writeFile(target, content) {
-					const before = original.toString();
-					if (!Buffer.from(before).equals(original)) throw new Error("host_edit requires UTF-8 text");
-					const shown = escapeControls(target.replaceAll("\\", "\\\\")).replaceAll("\n", "\\u{a}");
-					const approved = !needsApproval() || await reviewHostChange(pi, ctx, {
-						title: "Allow edit on host?",
-						target: `File: ${shown}`,
-						preview: displayPatch(generateUnifiedPatch(shown, before, content)),
-						diff: displayPatch(generateDiffString(before, content).diff),
-						rowLabel: "Diff rows",
-						description: params.description,
+					if (!Buffer.from(original.toString()).equals(original)) throw new Error("host_edit requires UTF-8 text");
+					approval = await changeFile(pi, gate, ctx, {
+						action: { tool: "edit", input: JSON.stringify({ file, edits: params.edits }), file },
+						target, original, content, description: params.description,
 					}, signal);
-					if (!approved || signal?.aborted) throw new Error("Host edit denied by user");
-					if (realpathSync(target) !== target || !original.equals(await readFile(target))) {
-						throw new Error("Host file changed after preview; review the edit again");
-					}
-					await writeFile(target, content, { flag: constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW });
 				},
 			};
-			return createEditToolDefinition(cwd, { operations }).execute(id, { path: file, edits: params.edits }, signal, onUpdate, ctx);
+			return withNote(await createEditToolDefinition(cwd, { operations }).execute(id, { path: hostPath(params.path), edits: params.edits }, signal, onUpdate, ctx), approval);
 		},
 	});
 }

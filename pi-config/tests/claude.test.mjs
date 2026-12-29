@@ -285,7 +285,7 @@ test("host tools over HTTP need the bearer, approval and a running turn", async 
 	const endpoint = createHostEndpoint(createHostServer(hostTools({ events: { emit() {} } }), () => ctx));
 	const { serverUrl: url, headers: { Authorization: authorization } } = endpoint.server;
 	const send = (message, headers = { authorization }) => endpoint.onRequest(new Request(url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", ...message }) }));
-	const bash = async () => (await (await send({ id: 1, method: "tools/call", params: { name: "host_bash", arguments: { command: "echo from-host" } } })).json()).result;
+	const bash = async (command = "echo from-host") => (await (await send({ id: 1, method: "tools/call", params: { name: "host_bash", arguments: { command } } })).json()).result;
 
 	assert.equal(await endpoint.onRequest(new Request("https://api.anthropic.com/v1/messages")), undefined);
 	assert.equal((await send({ id: 1, method: "tools/list" }, {})).status, 403);
@@ -294,7 +294,10 @@ test("host tools over HTTP need the bearer, approval and a running turn", async 
 	assert.equal(list.id, "a");
 	assert.deepEqual(list.result.tools.map(({ name }) => name), ["host_bash", "host_edit"]);
 	assert.match((await bash()).content[0].text, /only during a turn/);
-	await endpoint.during(signal, async () => assert.equal((await bash()).content[0].text, "from-host\n"));
+	await endpoint.during(signal, async () => {
+		assert.equal((await bash()).content[0].text, "from-host\n");
+		assert.equal((await bash("exit 3")).isError, true);
+	});
 	assert.match((await bash()).content[0].text, /only during a turn/);
 
 	// The turn ends while the dialog is open.

@@ -57,8 +57,10 @@ export function createClaudeRunner(pool = createIdlePool()) {
 					`CLAUDE_CONFIG_DIR=${home}/.claude`,
 					"NODE_EXTRA_CA_CERTS=/run/gondolin/ca-certificates.crt",
 					"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-					// As long as a turn: a host tool waits for the user.
+					// As long as a turn: a host tool waits for the user or a subagent. Without the second one Claude gives up
+					// after five silent minutes, and a later approval runs a command that Claude believes failed.
 					"MCP_TOOL_TIMEOUT=3600000",
+					"CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT=0",
 					"CLAUDE_CODE_EXECUTABLE=/opt/claude/claude",
 					`CLAUDE_CODE_OAUTH_TOKEN=${placeholder}`,
 					// A login shell loads the project's approved direnv environment, as in Pi's bash tool.

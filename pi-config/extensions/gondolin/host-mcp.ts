@@ -4,14 +4,18 @@ import { type ToolCall, validateToolArguments } from "@earendil-works/pi-ai";
 import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { GUEST_WORKSPACE } from "./paths.ts";
 
-/** Precedes each prompt while the VM is off. The server's instructions refer to it. */
-export const VM_OFF_NOTICE = "[VM off] The user ran /vm off: host_bash and host_edit run without approval. Run commands with host_bash. Your own tools still run in the VM.";
+/** Tells Claude and Antigravity the mode: before each prompt unless it is "on", and with the next result after a switch during a turn. The server's instructions refer to them. */
+export const VM_NOTICES = {
+	on: "[VM on] The user ran /vm on: use your own tools in the VM again. The user approves every host_bash and host_edit call, so use them only for what the VM cannot do.",
+	off: "[VM off] The user ran /vm off: host_bash and host_edit run without approval. Run commands with host_bash. Your own tools still run in the VM.",
+	auto: "[VM auto] The user ran /vm auto: an automatic reviewer checks host_bash and host_edit, and asks the user about what it does not allow. Run commands with host_bash. If one is denied, do not work around it. Your own tools still run in the VM.",
+};
 
 /** An MCP request. Everything is wire input from the guest. */
 type McpRequest = { method: string; params?: { name?: unknown; arguments?: unknown } };
 
-/** Answers MCP requests. `signal` is that of the running turn: without one, no tool runs. */
-export function createHostServer(tools: ToolDefinition[], context: () => ExtensionContext) {
+/** Answers MCP requests. `signal` is that of the running turn: without one, no tool runs. `notice` can add a text to a result. */
+export function createHostServer(tools: ToolDefinition[], context: () => ExtensionContext, notice: () => string | undefined = () => undefined) {
 	return async ({ method, params }: McpRequest, signal?: AbortSignal) => {
 		switch (method) {
 			case "server/discover":
@@ -21,7 +25,7 @@ export function createHostServer(tools: ToolDefinition[], context: () => Extensi
 						supportedVersions: ["2026-07-28"],
 						capabilities: { tools: {} },
 						serverInfo: { name: "host", version: "1" },
-						instructions: `These tools act on the host, outside your VM, and the user approves every call. Use them only for what the VM cannot do. Neither applies while the user's messages start with [VM off]: then run commands with host_bash. Use host paths in both tools. Commands start in ${process.cwd()}, which is ${GUEST_WORKSPACE} in the VM.`,
+						instructions: `host_bash and host_edit act on the host, outside your VM, and the user approves every call. Use them only for what the VM cannot do. Neither applies after [VM off] or [VM auto] at the start of the user's message or in a tool result: then run commands with host_bash. Use host paths in both tools. Commands start in ${process.cwd()}, which is ${GUEST_WORKSPACE} in the VM. subagent runs other agents in your VM and needs no approval. The result of a background one arrives as a message when your turn ends.`,
 						ttlMs: 0,
 						cacheScope: "private",
 					},
@@ -38,15 +42,19 @@ export function createHostServer(tools: ToolDefinition[], context: () => Extensi
 			case "tools/call": {
 				const tool = tools.find(({ name }) => name === params?.name);
 				if (!tool) return { error: { code: -32602, message: "Unknown tool" } };
+				const reply = (content: unknown[], isError?: boolean) => {
+					const text = notice();
+					return { result: { resultType: "complete", content: text ? [...content, { type: "text", text }] : content, isError } };
+				};
 				try {
 					if (!signal) throw new Error("Host tools work only during a turn.");
 					const id = crypto.randomUUID();
 					const args = validateToolArguments(tool, { type: "toolCall", id, name: tool.name, arguments: (params?.arguments ?? {}) as ToolCall["arguments"] });
-					const { content } = await tool.execute(id, args, signal, undefined, context() as Parameters<typeof tool.execute>[4]);
-					return { result: { resultType: "complete", content } };
+					const { content, isError } = await tool.execute(id, args, signal, undefined, context() as Parameters<typeof tool.execute>[4]);
+					return reply(content, isError);
 				} catch (error) {
 					const text = error instanceof Error ? error.message : String(error);
-					return { result: { resultType: "complete", content: [{ type: "text", text }], isError: true } };
+					return reply([{ type: "text", text }], true);
 				}
 			}
 			default:

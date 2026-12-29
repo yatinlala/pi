@@ -7,19 +7,20 @@ import { type TSchema, Type } from "typebox";
 import { agentDisks, buildAgentDisks } from "./agent-disks.ts";
 import { agyInstalled, agyModels, installAgy, openAgy } from "./agy.ts";
 import { createClaudeRunner } from "./claude.mjs";
-import { createHostEndpoint, createHostServer, VM_OFF_NOTICE } from "./host-mcp.ts";
-import { hostTools } from "../host-bash.ts";
+import { createHostEndpoint, createHostServer, VM_NOTICES } from "./host-mcp.ts";
+import { createHostRead, createHostWrite, type Gate, hostTools } from "../host-bash.ts";
 import { type Conversation, createClaudeBridge } from "./bridge.ts";
 import { writeGuestFile } from "./files.ts";
 import { guestGrepTool, guestOptions } from "./guest-tools.ts";
 import { GUEST_CONFIG, GUEST_PI, GUEST_WORKSPACE, isInsideHostPath, piConfigDir, toGuestPath } from "./paths.ts";
+import { createAutoGate, REVIEWER } from "./reviewer.ts";
 import { registerSubagents } from "./subagents.ts";
 import { importClipboardFiles } from "./clipboard.ts";
 import { createIdlePool } from "./idle.mjs";
 import { boot, direnvBlocked, reserveDisk, versionMismatch } from "./machine.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { type Api, type AssistantMessageEventStream, getCurrentSystemPrompt, type Model } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, InputEvent, InputEventResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
 	createBashTool,
 	createEditTool,
@@ -33,6 +34,8 @@ import {
 	truncateHead,
 } from "@earendil-works/pi-coding-agent";
 
+type Mode = keyof typeof VM_NOTICES;
+
 export default function (pi: ExtensionAPI) {
 	const localCwd = process.cwd();
 	const pool = createIdlePool();
@@ -45,7 +48,19 @@ export default function (pi: ExtensionAPI) {
 	const guestFacts = `You run as pi in the Gondolin guest at ${GUEST_WORKSPACE}, with passwordless guest sudo, Nix flakes and nix-direnv. Approved direnv environments load automatically in login shells. If a tool is missing, first check direnv status and the project's flake.nix. Inspect .envrc and its dependencies before direnv allow. Add tools that the project needs permanently to its flake: the guest reads the host's /nix/store, so they persist once the user loads the flake on the host. For one-off tools use sudo apk add (Alpine, musl) or nix shell. Packages that you add in the guest last until it restarts, so nix-collect-garbage is unnecessary. /cache (XDG_CACHE_HOME) persists per project. For host deployment, verify the packaged build, not just the development shell. Run desktop --help for isolated Hyprland GUI testing, screenshots and input. Pi's package and docs, ${piSource} on the host, are at ${GUEST_PI}. The host's Pi config, ${configSource}, is at ${GUEST_CONFIG}. Both are read-only.`;
 
 	// Deliberately runtime-only: reload/restart restores sandboxing.
-	let sandboxEnabled = true;
+	/** "on" runs tools in the guest. "auto" and "off" run them on the host, after an automatic review or without one. */
+	let mode: Mode = "on";
+	/** Chosen during a turn of a Pi model. Applies when the current step ends: its calls were written for the old mode, whose paths differ. */
+	let nextMode: Mode | undefined;
+	/** The mode that Claude or Antigravity was last told. */
+	let toldMode: Mode = "on";
+	const autoGate = createAutoGate(pi, fs.realpathSync(localCwd));
+	const gate: Gate = async (action, ask, ctx, signal) => {
+		if (mode === "off") return "unreviewed";
+		if (mode === "auto") return autoGate(action, ask, ctx, signal);
+		return (await ask({ auto: hasReviewer(ctx) ? () => chooseMode("auto", ctx) : undefined })) && "user";
+	};
+	const [hostBash, hostEdit] = hostTools(pi, gate);
 	let vm: VM | undefined;
 	let vmStarting: Promise<VM> | undefined;
 	let storage: ReturnType<typeof reserveDisk> | undefined;
@@ -53,9 +68,44 @@ export default function (pi: ExtensionAPI) {
 	function showVmStatus(ctx?: ExtensionContext): void {
 		if (!ctx) return;
 		const theme = ctx.ui.theme;
-		const label = sandboxEnabled ? theme.fg("dim", "VM: on") : theme.fg("warning", "VM: off");
-		ctx.ui.setStatus("gondolin", label);
+		const label = nextMode ? `${mode} → ${nextMode}` : mode;
+		ctx.ui.setStatus("gondolin", theme.fg(label === "on" ? "dim" : "warning", `VM: ${label}`));
 	}
+
+	function hasReviewer(ctx: ExtensionContext): boolean {
+		const reviewer = ctx.modelRegistry.find(REVIEWER.provider, REVIEWER.id);
+		return reviewer !== undefined && ctx.modelRegistry.hasConfiguredAuth(reviewer);
+	}
+
+	/** Whether a new mode applies at once. The tools of Claude and Antigravity have the same paths in every mode. */
+	const canSwitch = (ctx: ExtensionContext) => ctx.isIdle() || mains.has(ctx.model?.provider ?? "");
+
+	function chooseMode(chosen: Mode, ctx: ExtensionContext): void {
+		nextMode = chosen === mode ? undefined : chosen;
+		if (canSwitch(ctx)) applyMode(ctx);
+		else showVmStatus(ctx);
+	}
+
+	/** Returns whether the mode changed. */
+	function applyMode(ctx: ExtensionContext): boolean {
+		if (!nextMode) return false;
+		mode = nextMode;
+		nextMode = undefined;
+		showVmStatus(ctx);
+		return true;
+	}
+
+	pi.on("turn_end", ({ toolResults }, ctx) => {
+		// Without tool results the agent is done, and its next prompt has the new mode.
+		if (!applyMode(ctx) || !toolResults.length) return;
+		pi.sendMessage({
+			customType: "vm-mode",
+			content: `The user ran /vm ${mode} during this turn. From now on this replaces the sandbox part of the system prompt:\n\n${sandboxPrompt()}`,
+			display: false,
+		}, { deliverAs: "steer" });
+	});
+	// A choice after the last step, for example during compaction.
+	pi.on("agent_settled", (_event, ctx) => void applyMode(ctx));
 
 	async function startVm(ctx?: ExtensionContext): Promise<VM> {
 		ctx?.ui.setStatus("gondolin", ctx.ui.theme.fg("accent", `Gondolin: starting ${GUEST_WORKSPACE}`));
@@ -95,7 +145,7 @@ export default function (pi: ExtensionAPI) {
 		return vmStarting;
 	}
 
-	pi.on("input", (event, ctx) => (sandboxEnabled ? importPastedFiles(event, ctx, () => ensureVm(ctx)) : undefined));
+	pi.on("input", (event, ctx) => (mode === "on" ? importPastedFiles(event, ctx, () => ensureVm(ctx)) : undefined));
 
 	async function importPastedFiles(event: InputEvent, ctx: ExtensionContext, guest: () => Promise<VM>): Promise<InputEventResult> {
 		try {
@@ -159,7 +209,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	async function resetVm(ctx: ExtensionContext, clean = false) {
-		if (!sandboxEnabled) throw new Error("Enable sandboxing with /vm on first.");
+		if (mode !== "on") throw new Error("Enable sandboxing with /vm on first.");
 		await stopVm();
 		if (clean && storage) fs.rmSync(storage.disk, { force: true });
 		await ensureVm(ctx);
@@ -187,7 +237,7 @@ export default function (pi: ExtensionAPI) {
 		pi: {
 			models: (ctx) => ctx.modelRegistry.getAvailable().filter((model) => !mains.has(model.provider)),
 			async start(ctx, mode, model) {
-				if (mains.has(model.provider)) throw new Error("Select a Pi model first, or use claude or agy.");
+				if (mains.has(model.provider)) throw new Error("Set model to a Pi model from subagent_models, or use claude or agy.");
 				const guest = await ensureVm(ctx);
 				const options = guestOptions(guest, localCwd);
 				const tools = createReadOnlyTools(GUEST_WORKSPACE, options).map((tool) => (tool.name === "grep" ? guestGrepTool(guest, localCwd) : tool));
@@ -262,9 +312,10 @@ export default function (pi: ExtensionAPI) {
 		};
 	}
 
-	/** Tells an agent with host tools about /vm off. In the prompt, because changed instructions would restart the agent. */
+	/** Tells an agent with host tools about /vm auto and /vm off. In the prompt, because changed instructions would restart the agent. */
 	function withVmState(blocks: Parameters<Conversation["prompt"]>[0]): typeof blocks {
-		return sandboxEnabled ? blocks : [{ type: "text", text: VM_OFF_NOTICE }, ...blocks];
+		toldMode = mode;
+		return mode === "on" ? blocks : [{ type: "text", text: VM_NOTICES[mode] }, ...blocks];
 	}
 
 	// Claude and Antigravity as ordinary models of the main session.
@@ -304,7 +355,11 @@ export default function (pi: ExtensionAPI) {
 			},
 		});
 	}
-	const host = createHostServer(hostTools(pi, () => sandboxEnabled), () => mainContext);
+	const host = createHostServer([hostBash, hostEdit, ...closeConversations.tools], () => mainContext, () => {
+		if (toldMode === mode) return undefined;
+		toldMode = mode;
+		return VM_NOTICES[mode];
+	});
 	const hostEndpoint = createHostEndpoint(host);
 	/** The main Antigravity conversation, which has the host tools. */
 	function openMainAgy(instructions: () => string): Conversation {
@@ -431,22 +486,27 @@ except DDGSException as error:
 	});
 
 	pi.registerCommand("vm", {
-		description: "Guest status and controls: /vm [on|off|status|shell|reset|clean] (off runs standard tools on host)",
+		description: "Guest status and controls: /vm [on|auto|off|status|shell|reset|clean] (auto and off run standard tools on the host; auto reviews them first)",
 		handler: async (args, ctx) => {
 			const action = args.trim().toLowerCase() || "status";
-			if (action !== "status" && !ctx.isIdle()) throw new Error("Wait for the agent to finish first.");
+			if (["shell", "reset", "clean"].includes(action) && !ctx.isIdle()) throw new Error("Wait for the agent to finish first.");
+			const when = canSwitch(ctx) ? "now" : "after the current step";
+			if (action === "auto") {
+				if (!hasReviewer(ctx)) throw new Error(`/vm auto needs ${REVIEWER.id}. Run /login ${REVIEWER.provider} first.`);
+				chooseMode("auto", ctx);
+				ctx.ui.notify(`Standard tools and the host tools of Claude and Antigravity run on the host ${when}. ${REVIEWER.id} reviews commands, sensitive edits and reads outside the project, and you approve what it does not allow. It gets your messages and the agent's tool calls. /vm on or reload restores sandboxing.`, "warning");
+				return;
+			}
 			if (action === "off") {
 				// Leave the guest running for searches and temporary mode switches.
-				sandboxEnabled = false;
-				showVmStatus(ctx);
-				ctx.ui.notify("Standard tools and the host tools of Claude and Antigravity now run on the host without per-command approval. /vm on or reload restores sandboxing.", "warning");
+				chooseMode("off", ctx);
+				ctx.ui.notify(`Standard tools and the host tools of Claude and Antigravity run on the host without per-command approval ${when}. /vm on or reload restores sandboxing.`, "warning");
 				return;
 			}
 			if (action === "on") {
 				await ensureVm(ctx);
-				sandboxEnabled = true;
-				showVmStatus(ctx);
-				ctx.ui.notify("Sandbox enabled.", "info");
+				chooseMode("on", ctx);
+				ctx.ui.notify(`Sandbox enabled ${when}.`, "info");
 				return;
 			}
 			if (action === "reset" || action === "clean") {
@@ -469,12 +529,12 @@ except DDGSException as error:
 				});
 				return;
 			}
-			if (action !== "status") throw new Error("Usage: /vm [on|off|status|shell|reset|clean]");
+			if (action !== "status") throw new Error("Usage: /vm [on|auto|off|status|shell|reset|clean]");
 			const usage = await activeVm.exec("echo CPUs: $(nproc); free -h; df -h / /nix");
 			if (usage.exitCode !== 0) throw new Error(usage.stderr);
 			ctx.ui.notify(
 				[
-					`Sandbox routing: ${sandboxEnabled ? "enabled" : "DISABLED (host tools)"}`,
+					`Sandbox routing: ${{ on: "enabled", auto: "DISABLED (reviewed host tools)", off: "DISABLED (host tools)" }[mode]}`,
 					`Gondolin VM: ${activeVm.id}`,
 					`Host workspace: ${localCwd}`,
 					`Guest workspace: ${GUEST_WORKSPACE}`,
@@ -488,34 +548,41 @@ except DDGSException as error:
 		},
 	});
 
-	/** Register a standard tool that runs in the guest, or on the host after /vm off. */
-	function route<T extends TSchema, D>(local: AgentTool<T, D>, inGuest: (guest: VM) => AgentTool<T, D>) {
+	/** Register a standard tool that runs in the guest, or on the host after /vm off. `gated` is its version for /vm auto. */
+	function route<T extends TSchema, D>(local: AgentTool<T, D>, inGuest: (guest: VM) => AgentTool<T, D>, gated = createHostRead(pi, gate, local)) {
 		pi.registerTool({
 			...local,
 			async execute(id, params, signal, onUpdate, ctx) {
-				const tool = sandboxEnabled ? inGuest(await ensureVm(ctx)) : local;
+				if (mode === "auto") return gated.execute(id, params, signal, onUpdate, ctx);
+				const tool = mode === "on" ? inGuest(await ensureVm(ctx)) : local;
 				return tool.execute(id, params as Parameters<typeof tool.execute>[1], signal, onUpdate);
 			},
 		});
 	}
 	route(createReadTool(localCwd), (guest) => createReadTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).read));
-	route(createWriteTool(localCwd), (guest) => createWriteTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).write));
-	route(createEditTool(localCwd), (guest) => createEditTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).edit));
-	route(createBashTool(localCwd), (guest) => createBashTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).bash));
+	route(createWriteTool(localCwd), (guest) => createWriteTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).write), createHostWrite(pi, gate) as ToolDefinition);
+	route(createEditTool(localCwd), (guest) => createEditTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).edit), hostEdit);
+	route(createBashTool(localCwd), (guest) => createBashTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).bash), hostBash);
 	route(createLsTool(localCwd), (guest) => createLsTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).ls));
 	route(createFindTool(localCwd), (guest) => createFindTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).find));
 	route(createGrepTool(localCwd), (guest) => guestGrepTool(guest, localCwd));
 
 	pi.on("user_bash", async (_event, ctx) => {
-		if (!sandboxEnabled) return;
+		if (mode !== "on") return;
 		return guestOptions(await ensureVm(ctx), localCwd).bash;
 	});
 
+	function sandboxPrompt(): string {
+		if (mode === "on") return `${guestFacts} Sandbox writes cannot be approved or bypassed. Prefer host_edit for edits to existing host files, including Pi config files. Use host_bash when a shell command is a better fit, targeting the host path explicitly. Both require user approval for every invocation. Never make the mount writable.`;
+		const approval = mode === "auto"
+			? "after an automatic review of commands, sensitive edits and reads outside the project. The user decides what the reviewer does not allow. If an action is denied, do not work around it: choose a safer way or ask the user"
+			: "without per-command approval";
+		return `Sandbox mode: DISABLED by the user via /vm ${mode}. Standard bash/read/write/edit/ls/find/grep tools execute directly on the host with host user permissions, ${approval}. The project is at ${localCwd}. User ! commands also run on the host. Use host paths, not ${GUEST_WORKSPACE}, ${GUEST_CONFIG}, or ${GUEST_PI} guest aliases. Host Pi configuration: ${configSource}. Installed Pi package: ${piSource}. host_bash remains separately approval-gated; use ordinary bash in this mode. /vm on restores VM routing.`;
+	}
+
 	pi.on("before_agent_start", async ({ systemPromptOptions: prompt }, ctx) => {
-		if (!sandboxEnabled) {
-			prompt.sections.sandbox = `Sandbox mode: DISABLED by the user via /vm off. Standard bash/read/write/edit/ls/find/grep tools execute directly on the host with host user permissions, without per-command approval. User ! commands also run on the host. Use host paths, not ${GUEST_WORKSPACE}, ${GUEST_CONFIG}, or ${GUEST_PI} guest aliases. Host Pi configuration: ${configSource}. Installed Pi package: ${piSource}. host_bash remains separately approval-gated; use ordinary bash in this mode. /vm on restores VM routing.`;
-			return;
-		}
+		prompt.sections.sandbox = sandboxPrompt();
+		if (mode !== "on") return;
 		await ensureVm(ctx);
 		prompt.cwd = `${GUEST_WORKSPACE} (Gondolin VM; host workspace mounted from ${localCwd})`;
 		// These are copies. Pi still loads the skills from their host paths.
@@ -523,6 +590,5 @@ except DDGSException as error:
 			if (isInsideHostPath(localCwd, skill.filePath)) skill.filePath = toGuestPath(localCwd, skill.filePath);
 			else if (isInsideHostPath(configSource, skill.filePath)) skill.filePath = path.join(GUEST_CONFIG, path.relative(configSource, skill.filePath));
 		}
-		prompt.sections.sandbox = `${guestFacts} Sandbox writes cannot be approved or bypassed. Prefer host_edit for edits to existing host files, including Pi config files. Use host_bash when a shell command is a better fit, targeting the host path explicitly. Both require user approval for every invocation. Never make the mount writable.`;
 	});
 }

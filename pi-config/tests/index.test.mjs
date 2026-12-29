@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import os, { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
-import { createFauxCore, fauxAssistantMessage, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
+import { createFauxCore, fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import {
 	createAgentSessionFromServices,
 	createAgentSessionServices,
@@ -204,6 +204,95 @@ test("Claude's host tools need approval until /vm off, and the switch keeps its 
 	}
 });
 
+test("after /vm auto a reviewer approves Claude's host tools, or the user does", async () => {
+	const modelRuntime = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false });
+	const services = await createAgentSessionServices({
+		cwd: project,
+		agentDir,
+		modelRuntime,
+		settingsManager: SettingsManager.inMemory(),
+		resourceLoaderOptions: { noExtensions: true, noSkills: true, extensionFactories: [gondolin] },
+	});
+	const { session } = await createAgentSessionFromServices({
+		services,
+		sessionManager: SessionManager.inMemory(project),
+		model: modelRuntime.getModel("claude-code", "opus"),
+	});
+	const errors = [];
+	let dialogs = 0;
+	let verdict;
+	let decide = () => false;
+	const reviews = [];
+	const turn = async (text) => {
+		hostResults = [];
+		hostCalls = [{ name: "host_bash", arguments: { command: "echo from-host" } }];
+		await session.prompt(text);
+		assert.equal(session.messages.at(-1).errorMessage, undefined);
+	};
+	try {
+		await session.bindExtensions({ uiContext: { ...ui, custom: async (make) => (dialogs++, decide(make)) }, commandContextActions: {}, mode: "tui", onError: ({ error }) => errors.push(error) });
+		await session.prompt("/vm auto");
+		assert.match(errors.pop(), /\/login openai-codex/);
+		await turn("without a login");
+		assert.equal(dialogs, 1, "the VM is still on");
+
+		const core = createFauxCore({});
+		const { api: _api, id: _id, ...model } = core.getModel();
+		const review = ({ messages }) => {
+			reviews.push(JSON.parse(messages.at(-1).content));
+			return fauxAssistantMessage(fauxToolCall("verdict", verdict), { stopReason: "toolUse" });
+		};
+		core.setResponses([review, review, review]);
+		modelRuntime.registerProvider("openai-codex", { baseUrl: "https://faux.invalid", apiKey: "x", api: "openai-codex-responses", streamSimple: core.streamSimple, models: [{ ...model, id: "gpt-6-luna" }] });
+		await session.prompt("/vm auto");
+		assert.deepEqual(errors, []);
+		dialogs = 0;
+		verdict = { reason: "Harmless.", allow: true };
+		await turn("say hello");
+		assert.match(sentText[0], /^\[VM auto\] The user ran \/vm auto/);
+		assert.equal(hostResults[0].content[0].text, "from-host\n");
+		assert.equal(dialogs, 0);
+		assert.deepEqual(reviews[0].history.filter(({ kind }) => kind === "user").map(({ text }) => text), ["without a login", "say hello"]);
+		verdict = { reason: "Not requested.", allow: false };
+		await turn("something else");
+		assert.ok(hostResults[0].isError);
+		assert.equal(dialogs, 1);
+		assert.equal(session.sessionManager.getEntries().filter(({ customType }) => customType === "host-review").length, 2);
+		assert.equal(session.messages.filter(({ role }) => role === "user").length, 3);
+
+		// The dialog switches during the turn: the next call is reviewed, and the result tells Claude.
+		await session.prompt("/vm on");
+		dialogs = 0;
+		verdict = { reason: "Harmless.", allow: true };
+		decide = (make) => {
+			let answer;
+			const theme = new Proxy({}, { get: (_target, key) => (first, second) => (key === "bold" || key === "inverse" ? first : second) });
+			const view = make({ terminal: { rows: 40 }, requestRender() {} }, theme, { matches: (key, id) => key === "\r" && id === "tui.select.confirm" }, (value) => (answer = value));
+			view.render(80);
+			for (const key of ["\x1b[C", "\r"]) view.handleInput(key);
+			return answer;
+		};
+		hostResults = [];
+		hostCalls = [
+			{ name: "host_bash", arguments: { command: "echo one" } },
+			{ name: "host_bash", arguments: { command: "echo two" } },
+			{ name: "subagent_models", arguments: { agent: "claude" } },
+		];
+		await session.prompt("switch");
+		assert.deepEqual(errors, []);
+		assert.equal(sentText[0], "switch");
+		assert.equal(dialogs, 1);
+		const texts = hostResults.map(({ content }) => content.map(({ text }) => text));
+		assert.deepEqual(texts[0].slice(0, 2), ["one\n", "[Approved by user]"]);
+		assert.match(texts[0][2], /^\[VM auto\]/);
+		assert.deepEqual(texts[1], ["two\n", "[Allowed by reviewer]"]);
+		assert.match(texts[2][0], /^opus \|/, "Claude can use Pi's subagent tools");
+	} finally {
+		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+		session.dispose();
+	}
+});
+
 test("the prompt has guest paths until /vm off, and Pi warns about a blocked .envrc", async () => {
 	blocked = true;
 	const notices = [];
@@ -250,6 +339,54 @@ test("the prompt has guest paths until /vm off, and Pi warns about a blocked .en
 	}
 });
 
+test("a mode chosen during a turn applies after the current step, and a Pi model is told", async () => {
+	const core = createFauxCore({});
+	const modelRuntime = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false });
+	const { api, id, ...model } = core.getModel();
+	modelRuntime.registerProvider("faux", { baseUrl: "https://faux.invalid", apiKey: "x", api, streamSimple: core.streamSimple, models: [{ ...model, id }] });
+	const services = await createAgentSessionServices({
+		cwd: project,
+		agentDir,
+		modelRuntime,
+		settingsManager: SettingsManager.inMemory(),
+		resourceLoaderOptions: { noExtensions: true, noSkills: true, extensionFactories: [gondolin] },
+	});
+	const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(project), model: modelRuntime.getModel("faux", id) });
+	const status = [];
+	const errors = [];
+	const bash = (command) => fauxAssistantMessage(fauxToolCall("bash", { command }), { stopReason: "toolUse" });
+	const text = (message) => JSON.stringify(message.content);
+	core.setResponses([
+		async () => {
+			await session.prompt("/vm off");
+			await session.prompt("/vm reset");
+			assert.match(errors.pop(), /Wait for the agent/);
+			return bash("echo old mode");
+		},
+		({ messages }) => {
+			assert.match(text(messages.at(-2)), /FROM_GUEST/);
+			assert.match(text(messages.at(-1)), /ran \/vm off during this turn[^]*Sandbox mode: DISABLED/);
+			return bash("echo new mode");
+		},
+		async ({ messages }) => {
+			assert.match(text(messages.at(-1)), /new mode/);
+			await session.prompt("/vm on");
+			return fauxAssistantMessage("done");
+		},
+	]);
+	try {
+		await session.bindExtensions({ uiContext: { ...ui, setStatus: (_key, value) => status.push(value) }, commandContextActions: {}, onError: ({ error }) => errors.push(error) });
+		await session.prompt("task");
+		assert.equal(session.messages.at(-1).errorMessage, undefined);
+		assert.equal(text(session.messages.at(-1)), text(fauxAssistantMessage("done")), "a switch in the last step starts no other one");
+		assert.deepEqual(errors, []);
+		assert.deepEqual(status.slice(-4), ["VM: on → off", "VM: off", "VM: off → on", "VM: on"]);
+	} finally {
+		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+		session.dispose();
+	}
+});
+
 test("standard tools run in the guest until /vm off", async () => {
 	const tools = {};
 	const handlers = {};
@@ -262,6 +399,7 @@ test("standard tools run in the guest until /vm off", async () => {
 			if (name === "vm") vmCommand = handler;
 		},
 		registerProvider() {},
+		appendEntry() {},
 		registerShortcut() {},
 	});
 	const ctx = { isIdle: () => true, ui };
@@ -278,6 +416,26 @@ test("standard tools run in the guest until /vm off", async () => {
 	await vmCommand("off", ctx);
 	await run("write", { path: "new.txt", content: "x" });
 	assert.equal(readFileSync(join(project, "new.txt"), "utf8"), "x");
+	assert.equal(commands.length, 0);
+
+	// The tools, not the reviewer, are under test: it has no answer, so the user decides.
+	const dialogs = [];
+	Object.assign(ctx, {
+		hasUI: true,
+		mode: "rpc",
+		ui: { ...ui, confirm: async (title) => (dialogs.push(title), false) },
+		sessionManager: { getBranch: () => [] },
+		modelRegistry: { find: () => ({}), hasConfiguredAuth: () => true, complete: async () => { throw new Error("offline"); } },
+	});
+	await vmCommand("auto", ctx);
+	await run("write", { path: "new.txt", content: "y" });
+	await run("edit", { path: "new.txt", edits: [{ oldText: "y", newText: "z" }] });
+	assert.equal(await run("read", { path: "new.txt" }), "z");
+	await assert.rejects(run("bash", { command: "echo host" }), /denied by user/);
+	await assert.rejects(run("write", { path: ".envrc", content: "x" }), /denied by user/);
+	await assert.rejects(run("ls", { path: agentDir }), /denied by user/);
+	await assert.rejects(run("edit", { path: join(agentDir, "APPEND_SYSTEM.md"), edits: [{ oldText: "APPENDED", newText: "x" }] }), /denied by user/);
+	assert.deepEqual(dialogs, ["Allow command on host?", "Allow write on host?", "Allow ls on host?", "Allow edit on host?"]);
 	assert.equal(commands.length, 0);
 	await vmCommand("on", ctx);
 	assert.equal(await run("bash", { command: "echo host" }), "FROM_GUEST");
