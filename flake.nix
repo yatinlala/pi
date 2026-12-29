@@ -25,7 +25,7 @@
     in {
       packages.${system}.default = bun;
       devShells.${system}.default = pkgs.mkShell {
-        packages = [ bun pkgs.nodejs_24 pkgs.git ];
+        packages = [ bun pkgs.nodejs_24 pkgs.git pkgs.tmux pkgs.rustup ];
       };
     };
 }
