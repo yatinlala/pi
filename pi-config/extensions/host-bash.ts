@@ -84,17 +84,16 @@ function commandRows(command: string, width: number, theme: Theme): string[] {
 }
 
 async function reviewHostChange(pi: ExtensionAPI, ctx: ExtensionContext, review: {
-	title: string; warning: string; target: string; preview: string; rowLabel: string; description?: string;
+	title: string; target: string; preview: string; rowLabel: string; description?: string;
 	/** Shown in the TUI in place of `preview`, which goes to remote clients. */
 	diff?: string;
 }, signal?: AbortSignal) {
-	const { title, warning, target, preview, rowLabel, description, diff } = review;
-	const summary = escapeControls(description?.replace(/\s+/gu, " ").trim() ?? "");
-	const intent = summary ? `Intent: ${summary}` : undefined;
+	const { title, target, preview, rowLabel, description, diff } = review;
+	const intent = escapeControls(description?.replace(/\s+/gu, " ").trim() ?? "");
 	if (signal?.aborted) return false;
 	// RPC clients still use the ordinary confirmation protocol; they cannot render custom TUI.
 	if (ctx.mode === "rpc") {
-		return ctx.ui.confirm(title, [warning, ...(intent ? [intent] : []), target, "", preview].join("\n"), { signal });
+		return ctx.ui.confirm(title, [...(intent ? [intent] : []), target, "", preview].join("\n"), { signal });
 	}
 	return ctx.ui.custom<boolean>((tui, theme, keys, done) => {
 		// Enter approves by default, but only while the change is on screen (`reviewable`).
@@ -121,13 +120,13 @@ async function reviewHostChange(pi: ExtensionAPI, ctx: ExtensionContext, review:
 			pi.events.emit('slop:review-end', id);
 			done(allow === true && !signal?.aborted);
 		};
-		pi.events.emit('slop:review', { id, text: [title, warning, intent, target, '', preview].filter(x => x !== undefined).join('\n'), decide: finish });
+		pi.events.emit('slop:review', { id, text: [title, ...(intent ? [intent] : []), target, '', preview].join('\n'), decide: finish });
 		const cancel = () => finish(false);
 		signal?.addEventListener("abort", cancel, { once: true });
 		return {
 			render(outerWidth: number): string[] {
 				const width = Math.max(1, outerWidth - 4);
-				const header = [theme.fg("warning", title), warning, ...(intent ? [intent] : []), target]
+				const header = [theme.fg("warning", title), ...(intent ? [theme.bold(intent)] : []), target]
 					.flatMap((line) => wrapTextWithAnsi(line, width));
 				const height = Math.min(34, tui.terminal.rows - 4) - header.length - 6;
 				reviewable = width >= 24 && height >= 1;
@@ -203,7 +202,6 @@ function createHostBash(pi: ExtensionAPI, needsApproval: () => boolean) {
 
 			const approved = !needsApproval() || await reviewHostChange(pi, ctx, {
 				title: "Allow command on host?",
-				warning: "Runs outside the sandbox with your host user permissions.",
 				target: `Working directory: ${escapeControls(hostCwd).replaceAll("\n", "\\u{a}")}`,
 				preview: escapeControls(params.command.replaceAll("\\", "\\\\")),
 				rowLabel: "Command rows",
@@ -252,7 +250,6 @@ function createHostEdit(pi: ExtensionAPI, needsApproval: () => boolean) {
 					const shown = escapeControls(target.replaceAll("\\", "\\\\")).replaceAll("\n", "\\u{a}");
 					const approved = !needsApproval() || await reviewHostChange(pi, ctx, {
 						title: "Allow edit on host?",
-						warning: "Writes to the host outside the sandbox.",
 						target: `File: ${shown}`,
 						preview: displayPatch(generateUnifiedPatch(shown, before, content)),
 						diff: displayPatch(generateDiffString(before, content).diff),
