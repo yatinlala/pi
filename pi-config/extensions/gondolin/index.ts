@@ -41,6 +41,8 @@ export default function (pi: ExtensionAPI) {
 	const claudeSource = path.join(configSource, "build/claude");
 	const claudeInstalled = fs.existsSync(path.join(claudeSource, "claude-agent-acp"));
 	const piSource = fs.realpathSync(getPackageDir());
+	/** For every agent in the guest. It must stay the same during a session: changed instructions restart Claude. */
+	const guestFacts = `You run as pi in the Gondolin guest at ${GUEST_WORKSPACE}, with passwordless guest sudo, Nix flakes and nix-direnv. Approved direnv environments load automatically in login shells. If a tool is missing, first check direnv status and the project's flake.nix. Inspect .envrc and its dependencies before direnv allow. Add tools that the project needs permanently to its flake: the guest reads the host's /nix/store, so they persist once the user loads the flake on the host. For one-off tools use sudo apk add (Alpine, musl) or nix shell. Packages that you add in the guest last until it restarts, so nix-collect-garbage is unnecessary. /cache (XDG_CACHE_HOME) persists per project. For host deployment, verify the packaged build, not just the development shell. Run desktop --help for isolated Hyprland GUI testing, screenshots and input. Pi's package and docs, ${piSource} on the host, are at ${GUEST_PI}. The host's Pi config, ${configSource}, is at ${GUEST_CONFIG}. Both are read-only.`;
 
 	// Deliberately runtime-only: reload/restart restores sandboxing.
 	let sandboxEnabled = true;
@@ -344,7 +346,7 @@ export default function (pi: ExtensionAPI) {
 	/** The adjacent addendum and project context of Pi's prompt. Both may contain similar tags, so match up to the last one. */
 	function guestInstructions(prompt: string) {
 		const sections = /^<(?:addendum|project_context)>\n[\s\S]*\n<\/(?:addendum|project_context)>$/m.exec(prompt)?.[0] ?? "";
-		return `${sections}\n\nYou run in the Gondolin guest at ${GUEST_WORKSPACE}. Pi's own tools, such as web_search and subagent, are unavailable to you.`;
+		return `${sections}\n\n${guestFacts} Pi's own tools, such as web_search and subagent, are unavailable to you.`;
 	}
 	/** Start the agent while the user types. */
 	function warmMain(model: ExtensionContext["model"], ctx: ExtensionContext) {
@@ -509,6 +511,6 @@ except DDGSException as error:
 			if (isInsideHostPath(localCwd, skill.filePath)) skill.filePath = toGuestPath(localCwd, skill.filePath);
 			else if (isInsideHostPath(configSource, skill.filePath)) skill.filePath = path.join(GUEST_CONFIG, path.relative(configSource, skill.filePath));
 		}
-		prompt.sections.sandbox = `You run as pi with passwordless guest sudo (sudo apk add), Nix flakes and nix-direnv. Inspect .envrc and its dependencies before direnv allow. Approved environments load automatically in login shells. /nix has the host's packages; packages you add there last until the guest restarts, so nix-collect-garbage is unnecessary. /cache (XDG_CACHE_HOME) persists per project. Install test tools in the guest. For host deployment, verify the packaged build, not just the development shell. Run desktop --help for isolated Hyprland GUI testing, screenshots and input. Pi's package and docs, ${piSource} on the host, are at ${GUEST_PI}. The host's Pi config, ${configSource}, is at ${GUEST_CONFIG}. Both are read-only. Sandbox writes cannot be approved or bypassed. Prefer host_edit for edits to existing host files, including Pi config files. Use host_bash when a shell command is a better fit, targeting the host path explicitly. Both require user approval for every invocation. Never make the mount writable.`;
+		prompt.sections.sandbox = `${guestFacts} Sandbox writes cannot be approved or bypassed. Prefer host_edit for edits to existing host files, including Pi config files. Use host_bash when a shell command is a better fit, targeting the host path explicitly. Both require user approval for every invocation. Never make the mount writable.`;
 	});
 }

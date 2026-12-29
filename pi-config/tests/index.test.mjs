@@ -136,7 +136,7 @@ test("Claude starts early with the complete instructions, and the first turn use
 		await until(() => appended.length === 1);
 		assert.ok(appended[0].includes(append));
 		assert.ok(appended[0].includes(`<project_instructions path="${join(project, "AGENTS.md")}">\n${rules}\n`));
-		assert.match(appended[0], /<\/project_context>\n\nYou run in the Gondolin guest/);
+		assert.match(appended[0], /<\/project_context>\n\nYou run as pi in the Gondolin guest[^]* Both are read-only\. Pi's own tools/);
 		assert.doesNotMatch(appended[0], /<(tools|rules|docs|cwd|model)>/);
 
 		await session.prompt("task");
@@ -236,7 +236,7 @@ test("the prompt has guest paths until /vm off, and Pi warns about a blocked .en
 		assert.equal(session.messages.at(-1).errorMessage, undefined);
 		assert.ok(sent[0].includes(`<cwd>\n/workspace (Gondolin VM; host workspace mounted from ${project})\n</cwd>`));
 		assert.match(sent[0], /<location>\/pi-config\/skills\/probe\/SKILL.md<\/location>/);
-		assert.match(sent[0], /<sandbox>\nYou run as pi/);
+		assert.match(sent[0], /<sandbox>\nYou run as pi in the Gondolin guest[^]* Both are read-only\. Sandbox writes/);
 
 		await session.prompt("/vm off");
 		await session.prompt("task");
