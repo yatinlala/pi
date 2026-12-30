@@ -46,7 +46,7 @@ const ui = { theme: { fg: (_color, text) => text }, setStatus() {}, notify() {},
 const vm = {
 	getHostPid: () => undefined,
 	close: async () => {},
-	fs: { mkdir: async () => {} },
+	fs: { mkdir: async () => {}, access: async () => {} },
 	exec(argv, options) {
 		const stdout = new PassThrough();
 		if (options.stdin === true) {
@@ -249,7 +249,7 @@ test("after /vm auto a reviewer approves Claude's host tools, or the user does",
 		dialogs = 0;
 		verdict = { reason: "Harmless.", allow: true };
 		await turn("say hello");
-		assert.match(sentText[0], /^\[VM auto\] The user ran \/vm auto/);
+		assert.match(sentText[0], /^\[VM auto\].*use your own tools in the VM/);
 		assert.equal(hostResults[0].content[0].text, "from-host\n");
 		assert.equal(dialogs, 0);
 		assert.deepEqual(reviews[0].history.filter(({ kind }) => kind === "user").map(({ text }) => text), ["without a login", "say hello"]);
@@ -317,7 +317,8 @@ test("the prompt has guest paths until /vm off, and Pi warns about a blocked .en
 		sent.push(getCurrentSystemPrompt(messages));
 		return fauxAssistantMessage("ok");
 	};
-	core.setResponses([reply, reply]);
+	core.setResponses([reply, reply, reply]);
+	modelRuntime.registerProvider("openai-codex", { baseUrl: "https://faux.invalid", apiKey: "x", api: "openai-codex-responses", streamSimple: core.streamSimple, models: [{ ...model, id: "gpt-6-luna" }] });
 	try {
 		await session.bindExtensions({ uiContext: { ...ui, notify: (text) => notices.push(text) }, commandContextActions: {} });
 		await session.prompt("task");
@@ -327,11 +328,17 @@ test("the prompt has guest paths until /vm off, and Pi warns about a blocked .en
 		assert.match(sent[0], /<location>\/pi-config\/skills\/probe\/SKILL.md<\/location>/);
 		assert.match(sent[0], /<sandbox>\nYou run as pi in the Gondolin guest[^]* Both are read-only\. Sandbox writes/);
 
-		await session.prompt("/vm off");
+		await session.prompt("/vm auto");
 		await session.prompt("task");
-		assert.ok(sent[1].includes(`<cwd>\n${project}\n</cwd>`));
-		assert.ok(sent[1].includes(`<location>${join(agentDir, "skills/probe/SKILL.md")}</location>`));
-		assert.match(sent[1], /<sandbox>\nSandbox mode: DISABLED/);
+		assert.match(sent[1], /<cwd>\n\/workspace /);
+		assert.match(sent[1], /<location>\/pi-config\/skills\/probe\/SKILL.md<\/location>/);
+		assert.match(sent[1], /An automatic reviewer checks host tools/);
+		await session.prompt("/vm off");
+		assert.equal(notices.at(-1), "VM sandbox disabled.");
+		await session.prompt("task");
+		assert.ok(sent[2].includes(`<cwd>\n${project}\n</cwd>`));
+		assert.ok(sent[2].includes(`<location>${join(agentDir, "skills/probe/SKILL.md")}</location>`));
+		assert.match(sent[2], /<sandbox>\nSandbox mode: DISABLED/);
 	} finally {
 		blocked = false;
 		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
@@ -418,25 +425,41 @@ test("standard tools run in the guest until /vm off", async () => {
 	assert.equal(readFileSync(join(project, "new.txt"), "utf8"), "x");
 	assert.equal(commands.length, 0);
 
-	// The tools, not the reviewer, are under test: it has no answer, so the user decides.
+	assert.equal(await handlers.user_bash[0]({}, ctx), undefined);
 	const dialogs = [];
+	const reviews = [];
 	Object.assign(ctx, {
 		hasUI: true,
 		mode: "rpc",
 		ui: { ...ui, confirm: async (title) => (dialogs.push(title), false) },
 		sessionManager: { getBranch: () => [] },
-		modelRegistry: { find: () => ({}), hasConfiguredAuth: () => true, complete: async () => { throw new Error("offline"); } },
+		modelRegistry: {
+			find: () => ({ api: "openai-codex-responses" }), hasConfiguredAuth: () => true,
+			complete: async (_model, { messages }) => {
+				const { action } = JSON.parse(messages[0].content);
+				reviews.push(action.tool);
+				return fauxAssistantMessage(fauxToolCall("verdict", { reason: "Test", allow: action.input === "echo host" }), { stopReason: "toolUse" });
+			},
+		},
 	});
 	await vmCommand("auto", ctx);
-	await run("write", { path: "new.txt", content: "y" });
-	await run("edit", { path: "new.txt", edits: [{ oldText: "y", newText: "z" }] });
-	assert.equal(await run("read", { path: "new.txt" }), "z");
-	await assert.rejects(run("bash", { command: "echo host" }), /denied by user/);
-	await assert.rejects(run("write", { path: ".envrc", content: "x" }), /denied by user/);
-	await assert.rejects(run("ls", { path: agentDir }), /denied by user/);
-	await assert.rejects(run("edit", { path: join(agentDir, "APPEND_SYSTEM.md"), edits: [{ oldText: "APPENDED", newText: "x" }] }), /denied by user/);
-	assert.deepEqual(dialogs, ["Allow command on host?", "Allow write on host?", "Allow ls on host?", "Allow edit on host?"]);
-	assert.equal(commands.length, 0);
+	assert.equal(await run("bash", { command: "echo host" }), "FROM_GUEST");
+	assert.equal(await run("read", { path: "new.txt" }), "FROM_GUEST");
+	await run("edit", { path: "new.txt", edits: [{ oldText: "FROM_GUEST", newText: "z" }] });
+	await run("write", { path: ".envrc", content: "x" });
+	assert.equal(commands.at(-1).argv.at(-1), "/workspace/.envrc");
+	assert.equal(readFileSync(join(project, "new.txt"), "utf8"), "x");
+	const { operations } = await handlers.user_bash[0]({}, ctx);
+	await operations.exec("echo user", project, { onData() {} });
+	assert.deepEqual(commands.at(-1), { argv: ["/bin/bash", "-lc", "echo user"], cwd: "/workspace" });
+	assert.deepEqual(reviews, []);
+	assert.equal(await run("host_bash", { command: "echo host" }), "host\n");
+	await assert.rejects(run("host_bash", { command: "echo denied" }), /denied by user/);
+	await assert.rejects(run("host_edit", { path: "new.txt", edits: [{ oldText: "x", newText: "y" }] }), /denied by user/);
+	assert.deepEqual(dialogs, ["Allow command on host?", "Allow edit on host?"]);
+	assert.deepEqual(reviews, ["bash", "bash", "edit"]);
+	await vmCommand("reset", ctx);
 	await vmCommand("on", ctx);
+	await assert.rejects(run("host_bash", { command: "echo host" }), /denied by user/);
 	assert.equal(await run("bash", { command: "echo host" }), "FROM_GUEST");
 });

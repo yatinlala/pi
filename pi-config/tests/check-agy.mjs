@@ -10,7 +10,7 @@ import { createClaudeBridge } from "../extensions/gondolin/bridge.ts";
 import { createHostEndpoint, createHostServer } from "../extensions/gondolin/host-mcp.ts";
 import { boot } from "../extensions/gondolin/machine.ts";
 import { ReadonlyProvider, RealFSProvider } from "../extensions/gondolin/node_modules/@earendil-works/gondolin/dist/src/index.js";
-import { hostTools } from "../extensions/host-bash.ts";
+import { hostTools } from "../extensions/gondolin/host-bash.ts";
 
 const root = await mkdtemp(join(tmpdir(), "pi-agy-"));
 const project = join(root, "project");

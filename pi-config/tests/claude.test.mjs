@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createClaudeRunner } from "../extensions/gondolin/claude.mjs";
 import { createHostEndpoint, createHostServer } from "../extensions/gondolin/host-mcp.ts";
-import { hostTools } from "../extensions/host-bash.ts";
+import { hostTools } from "../extensions/gondolin/host-bash.ts";
 import { createIdlePool } from "../extensions/gondolin/idle.mjs";
 
 const prompt = [{ type: "text", text: "task" }];

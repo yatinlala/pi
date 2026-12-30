@@ -75,7 +75,7 @@ async function see(pattern) {
 try {
 	for (const path of [join(config, "extensions"), join(config, "build/claude"), project, cache, state])
 		await mkdir(path, { recursive: true });
-	for (const name of ["gondolin", "host-bash.ts", "vim-editor.ts", "compact-tool-calls.ts", "transcript.ts", "working.ts", "send-now.ts", "usage.ts"])
+	for (const name of ["gondolin", "vim-editor.ts", "compact-tool-calls.ts", "transcript.ts", "working.ts", "send-now.ts", "usage.ts"])
 		await symlink(resolve("pi-config/extensions", name), join(config, "extensions", name));
 	// The scripted agent sends no API request, so this stands in for the headers of a reply.
 	const limits = { "anthropic-ratelimit-unified-5h-utilization": "0.12", "anthropic-ratelimit-unified-7d-utilization": "0.4" };
@@ -89,7 +89,8 @@ try {
 	await writeFile(join(project, "AGENTS.md"), "PROJECT_RULE");
 	const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
 	const mock = { baseUrl, api: "openai-completions", apiKey: "dummy", models: [{ id: "local" }] };
-	await writeFile(join(config, "models.json"), JSON.stringify({ providers: { mock } }));
+	const reviewer = { baseUrl, api: "openai-codex-responses", apiKey: "dummy", models: [{ id: "gpt-6-luna" }] };
+	await writeFile(join(config, "models.json"), JSON.stringify({ providers: { mock, "openai-codex": reviewer } }));
 	const enabledModels = ["mock/local", "claude-code/opus", "claude-code/sonnet"];
 	const settings = { tuiMode: "fullscreen", quietStartup: true, enabledModels, compaction: { keepRecentTokens: 1 } };
 	await writeFile(
@@ -112,9 +113,16 @@ try {
 
 		await switchTo("mock/local");
 		await see(/ local\s[\s\S]*VM: on *\n/);
+		type("/vm off");
+		await see(/VM sandbox disabled\./);
+		type("/vm auto");
+		await see(/VM: auto/);
+		type("!pwd");
+		await see(/\n\s*\/workspace\s*\n/);
+		console.log("PASS: /vm auto restores the guest shell after /vm off");
 		type("ask the other model");
 		await see(/MOCK_REPLY/);
-		assert.ok(tools.includes("bash"));
+		for (const name of ["bash", "host_bash", "host_edit"]) assert.equal(tools.filter((tool) => tool === name).length, 1, name);
 		assert.deepEqual(
 			tools.filter((name) => name.startsWith("claude")),
 			[],

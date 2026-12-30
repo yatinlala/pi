@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import hostBash, { hostTools } from '../extensions/host-bash.ts';
+import { hostTools } from '../extensions/gondolin/host-bash.ts';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pi-host-edit-')));
 process.env.PI_CODING_AGENT_DIR = path.join(root, 'agent');
@@ -13,8 +13,7 @@ try {
   fs.mkdirSync(process.env.PI_CODING_AGENT_DIR);
   fs.symlinkSync(path.join(config, 'extensions'), path.join(process.env.PI_CODING_AGENT_DIR, 'extensions'));
   const file = path.join(config, 'settings.json');
-  const tools = {};
-  hostBash({ registerTool: (tool) => { tools[tool.name] = tool; }, events: { emit() {} } });
+  const tools = Object.fromEntries(hostTools({ events: { emit() {} } }).map(tool => [tool.name, tool]));
   let dialog;
   const edit = (target, decide, edits = [{ oldText: 'two', newText: 'TWO' }], hasUI = true) => {
     dialog = undefined;

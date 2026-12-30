@@ -17,14 +17,14 @@ either, Pi builds its new disk in the background. Until that is ready, guests us
 Rebuild after changing image packages, guest scripts or build inputs. Restart Pi or `/reload`
 to load extension changes. Pi's normal session/resume behavior is unchanged.
 
-- `/vm auto` runs standard tools on the host too, but a second model first reviews what they do.
+- `/vm on` (default) and `/vm auto` run standard tools and `!` commands in the VM.
+  With `on` you approve every host call. With `auto` a second model reviews host calls for Pi, Claude and Antigravity.
   See [Automatic review](#automatic-review).
 - `/vm on`, `auto` and `off` also work during a turn. A Pi model finishes its current step in the old mode, because
   guest and host paths differ; the footer shows `VM: on → auto` until then. Claude and Antigravity switch at once.
   A running command continues. The approval dialog can also approve and switch to `/vm auto`.
-- `/vm off` runs standard tools directly on the host without approval. `/vm on`
-  restores guest routing. Both preserve the running VM. Claude stays in the guest, but its
-  host tools then need no approval.
+- `/vm off` runs Pi's standard tools and `!` commands on the host without approval. Claude and Antigravity
+  stay in the VM but use `host_bash` for commands. Host tools need no approval. Switching modes preserves the VM.
 - `web_search(query, count?)` always runs in the guest. Search dependencies are
   installed at image build time, not on first use. Default 5 results, maximum 10.
 - `/vm` shows the active guest and disk. `/vm shell` attaches; `exit` returns to Pi.
@@ -41,9 +41,8 @@ to load extension changes. Pi's normal session/resume behavior is unchanged.
 
 ### Automatic review
 
-After `/vm auto`, `gpt-6-luna` on your ChatGPT plan (`/login openai-codex`) reviews `bash` commands, reads
-and searches outside the project, and the edits outside the project, to hidden files, and to `flake.nix` and `flake.lock`,
-which can run code on the host. Other project edits, reads in the project and your own `!` commands run without a review.
+After `/vm auto`, `gpt-6-luna` on your ChatGPT plan (`/login openai-codex`) reviews `host_bash` and `host_edit`.
+Guest commands and edits do not trigger review, even when they change the shared workspace.
 The exact commands `pwd`, `uname`, `uname -r`, `uname -a`, `uptime` and `free -h` skip review. Extra arguments,
 pipelines and redirects still require review. The same rules apply to the host tools of Claude and Antigravity.
 

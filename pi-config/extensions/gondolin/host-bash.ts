@@ -1,29 +1,15 @@
-/**
- * Approval-gated host shell access for sandboxed Pi sessions.
- *
- * The tool is available to the agent, but every command runs only after the
- * user approves that exact invocation. Non-interactive sessions fail closed.
- * gondolin/index.ts passes another gate for /vm auto and /vm off.
- */
-
-import { constants, existsSync, lstatSync, realpathSync } from "node:fs";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+// Host commands and exact edits share one approval gate across Pi, Claude and Antigravity.
+import { constants, realpathSync } from "node:fs";
+import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { type AgentToolResult, createBashTool, createEditToolDefinition, createWriteToolDefinition, defineTool, type EditOperations, type ExtensionAPI, type ExtensionContext, generateDiffString, generateUnifiedPatch, type Theme, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { type AgentToolResult, createBashTool, createEditToolDefinition, defineTool, type EditOperations, type ExtensionAPI, type ExtensionContext, generateDiffString, generateUnifiedPatch, type Theme, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { matchesKey, ScrollView, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { type TSchema, Type } from "typebox";
-import { diffRows } from "./compact-tool-calls.ts";
-import { GUEST_CONFIG, piConfigDir } from "./gondolin/paths.ts";
+import { Type } from "typebox";
+import { diffRows } from "../compact-tool-calls.ts";
+import { GUEST_CONFIG, piConfigDir } from "./paths.ts";
 
-/**
- * What is about to run. `input` is the exact command or request, `file` the real path that it changes or reads.
- * It never has text that only the file contains: the reviewer gets it before the user decides.
- */
-export type HostAction = { tool: "bash"; input: string } | { tool: "edit" | "write" | ReadTool; input: string; file: string };
-type ReadTool = "read" | "grep" | "find" | "ls";
+/** Only the command or requested replacements go to the reviewer, never the rest of the file. */
+export type HostAction = { tool: "bash" | "edit"; input: string };
 /** Who allowed an action, or false if it must not run. */
 export type Approval = "user" | "reviewer" | "unreviewed" | false;
 type AskOptions = {
@@ -220,10 +206,6 @@ async function showReview(pi: ExtensionAPI, ctx: ExtensionContext, review: Revie
 	}, { overlay: true, overlayOptions: { width: 144, margin: 2 }, blocked: { kind: "permission", message: title } });
 }
 
-export default function (pi: ExtensionAPI) {
-	for (const tool of hostTools(pi)) pi.registerTool(tool);
-}
-
 /** The tools that run on the host after approval. Claude and Antigravity get the same ones through gondolin/host-mcp.ts. */
 export const hostTools = (pi: ExtensionAPI, gate = askUser) => [createHostBash(pi, gate), createHostEdit(pi, gate)] as ToolDefinition[];
 
@@ -233,14 +215,14 @@ function createHostBash(pi: ExtensionAPI, gate: Gate) {
 	return defineTool({
 		...hostBash,
 		name: "host_bash",
-		label: "Host Bash (approval required)",
+		label: "Host Bash",
 		description:
-			"Run a shell command directly on the host, outside any sandbox or VM. Each call requires explicit user approval. Use only when the task needs host resources unavailable in the sandbox.",
+			"Run a shell command directly on the host, outside any sandbox or VM. Use only when the task needs host resources unavailable in the sandbox.",
 		parameters: Type.Object({ ...hostBash.parameters.properties, description: purposeField }),
-		promptSnippet: "Run an explicitly approved shell command outside the sandbox on the host",
+		promptSnippet: "Run a shell command on the host outside the sandbox",
 		promptGuidelines: [
 			"Use host_bash only when the task requires a host resource unavailable inside the sandbox; prefer sandboxed tools otherwise.",
-			"Before calling host_bash, use the narrowest command needed and expect the user to approve or deny that exact command.",
+			"Use the narrowest host_bash command needed.",
 			"Provide a short description of what the command will do for the approval dialog.",
 		],
 		async execute(id, params, signal, onUpdate, ctx) {
@@ -269,23 +251,15 @@ function createHostBash(pi: ExtensionAPI, gate: Gate) {
 /** `/pi-config` is where the guest has the Pi config directory. */
 const hostPath = (input: string) => input.startsWith(`${GUEST_CONFIG}/`) ? path.join(piConfigDir(), input.slice(GUEST_CONFIG.length)) : input;
 
-/** The real path that a write to `target` creates or changes. */
-function realTarget(target: string): string {
-	if (existsSync(target)) return realpathSync(target);
-	if (lstatSync(target, { throwIfNoEntry: false })) throw new Error(`${target} is a broken link`);
-	return path.join(realTarget(path.dirname(target)), path.basename(target));
-}
-
-/** Passes the change of `target` from `original` to `content` through the gate, then writes it. */
+/** Reject an edit if the target or its contents changed during review. */
 async function changeFile(pi: ExtensionAPI, gate: Gate, ctx: ExtensionContext, change: {
-	action: Extract<HostAction, { file: string }>; target: string; original: Buffer | undefined; content: string; description?: string;
+	input: string; file: string; target: string; original: Buffer; content: string; description?: string;
 }, signal?: AbortSignal): Promise<Approval> {
-	const { action, target, original, content, description } = change;
-	const { tool, file } = action;
-	const before = original?.toString() ?? "";
+	const { input, file, target, original, content, description } = change;
+	const before = original.toString();
 	const shown = escapeControls(file.replaceAll("\\", "\\\\")).replaceAll("\n", "\\u{a}");
-	const approved = await gate(action, (options) => reviewHostChange(pi, ctx, {
-		title: `Allow ${tool} on host?`,
+	const approved = await gate({ tool: "edit", input }, (options) => reviewHostChange(pi, ctx, {
+		title: "Allow edit on host?",
 		target: `File: ${shown}`,
 		preview: displayPatch(generateUnifiedPatch(shown, before, content)),
 		diff: displayPatch(generateDiffString(before, content).diff),
@@ -294,64 +268,12 @@ async function changeFile(pi: ExtensionAPI, gate: Gate, ctx: ExtensionContext, c
 		...options,
 	}, signal), ctx, signal);
 	if (!approved || signal?.aborted) throw new Error("Host edit denied by user");
-	const current = existsSync(file) ? await readFile(file) : undefined;
-	if (realTarget(target) !== file || !(original && current ? original.equals(current) : original === current)) {
+	if (realpathSync(target) !== file || !original.equals(await readFile(file))) {
 		throw new Error("Host file changed after preview; review the edit again");
 	}
-	await mkdir(path.dirname(file), { recursive: true });
 	signal?.throwIfAborted();
-	await writeFile(file, content, { flag: constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW });
+	await writeFile(file, content, { flag: constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW });
 	return approved;
-}
-
-/** `tool`, one of Pi's read tools, behind the gate. Only /vm auto uses it. */
-export function createHostRead<T extends TSchema, D>(pi: ExtensionAPI, gate: Gate, tool: AgentTool<T, D>): ToolDefinition {
-	const name = tool.name as ReadTool;
-	return {
-		...tool,
-		async execute(id, params, signal, onUpdate, ctx) {
-			const { path: input = "." } = params as { path?: string };
-			// The same spellings that Pi's tools accept.
-			const target = input === "~" || input.startsWith("~/") ? path.join(homedir(), input.slice(1))
-				: input.startsWith("file://") ? fileURLToPath(input) : path.resolve(input);
-			const file = realTarget(target);
-			const request = { ...(params as object), path: file };
-			const approved = await gate({ tool: name, input: JSON.stringify(request), file }, (options) => reviewHostChange(pi, ctx, {
-				title: `Allow ${name} on host?`,
-				target: `Path: ${escapeControls(file.replaceAll("\\", "\\\\")).replaceAll("\n", "\\u{a}")}`,
-				preview: escapeControls(JSON.stringify(params, null, 2)),
-				rowLabel: "Request rows",
-				...options,
-			}, signal), ctx, signal);
-			if (!approved || signal?.aborted) throw new Error(`Host ${name} denied by user`);
-			return withNote(await tool.execute(id, request as Parameters<typeof tool.execute>[1], signal, onUpdate), approved);
-		},
-	} as ToolDefinition;
-}
-
-/** Pi's write tool on the host, behind the gate. Only /vm auto uses it. */
-export function createHostWrite(pi: ExtensionAPI, gate: Gate) {
-	const cwd = process.cwd();
-	const write = createWriteToolDefinition(cwd);
-	return defineTool({
-		...write,
-		async execute(id, params, signal, onUpdate, ctx) {
-			let approval: Approval = false;
-			const operations = {
-				// changeFile creates the directory after approval.
-				mkdir: async () => {},
-				async writeFile(target: string, content: string) {
-					const file = realTarget(target);
-					const original = existsSync(file) ? await readFile(file) : undefined;
-					approval = await changeFile(pi, gate, ctx, {
-						action: { tool: "write", input: JSON.stringify({ file, content, replacesExistingFile: original !== undefined }), file },
-						target, original, content,
-					}, signal);
-				},
-			};
-			return withNote(await createWriteToolDefinition(cwd, { operations }).execute(id, params, signal, onUpdate, ctx), approval);
-		},
-	});
 }
 
 /** Pi's edit tool on the host. Its write step first shows the diff and waits for approval. */
@@ -361,9 +283,9 @@ function createHostEdit(pi: ExtensionAPI, gate: Gate) {
 	return defineTool({
 		...edit,
 		name: "host_edit",
-		label: "Host Edit (approval required)",
-		description: "Edit one existing file on the host, outside any sandbox or VM, using exact text replacements. Shows a diff and requires explicit approval before writing. Accepts host paths and /pi-config paths.",
-		promptSnippet: "Preview and explicitly approve an exact edit to an existing host file",
+		label: "Host Edit",
+		description: "Edit one existing file on the host, outside any sandbox or VM, using exact text replacements. Accepts host paths and /pi-config paths.",
+		promptSnippet: "Apply an exact edit to an existing host file",
 		promptGuidelines: [
 			"Prefer host_edit over host_bash for edits to existing host files, including files under /pi-config when sandboxed. Use ordinary edit for writable workspace files.",
 			"Provide a short description of what the edit will do for the approval dialog.",
@@ -385,7 +307,7 @@ function createHostEdit(pi: ExtensionAPI, gate: Gate) {
 				async writeFile(target, content) {
 					if (!Buffer.from(original.toString()).equals(original)) throw new Error("host_edit requires UTF-8 text");
 					approval = await changeFile(pi, gate, ctx, {
-						action: { tool: "edit", input: JSON.stringify({ file, edits: params.edits }), file },
+						file, input: JSON.stringify({ file, edits: params.edits }),
 						target, original, content, description: params.description,
 					}, signal);
 				},

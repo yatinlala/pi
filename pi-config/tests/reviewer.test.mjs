@@ -4,9 +4,8 @@ import assert from "node:assert/strict";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createReadTool } from "@earendil-works/pi-coding-agent";
-import { createHostRead, createHostWrite, hostTools } from "../extensions/host-bash.ts";
-import { createAutoGate, isProjectFile, reviewHistory } from "../extensions/gondolin/reviewer.ts";
+import { hostTools } from "../extensions/gondolin/host-bash.ts";
+import { createAutoGate, reviewHistory } from "../extensions/gondolin/reviewer.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-reviewer-")));
 const project = join(root, "project");
@@ -48,8 +47,6 @@ const ctx = {
 };
 const gate = createAutoGate(api, project);
 const [bash, edit] = hostTools(api, gate);
-const write = createHostWrite(api, gate);
-const read = createHostRead(api, gate, createReadTool(project));
 const run = (tool, args, signal, context = ctx) => tool.execute("id", args, signal, undefined, context);
 
 test("a command runs when the reviewer allows it, and the verdict is logged", async () => {
@@ -119,12 +116,12 @@ test("results and errors state who allowed the action", async () => {
 	const failed = await run(bash, { command: "exit 3" });
 	assert.ok(failed.isError);
 	assert.equal(failed.content.at(-1).text, "[Approved by user]");
-	assert.equal(await last(run(write, { path: ".note", content: "one" })), "[Approved by user]");
+	writeFileSync(".note", "zero");
+	assert.equal(await last(run(edit, { path: ".note", edits: [{ oldText: "zero", newText: "one" }] })), "[Approved by user]");
 	answer = async () => allow;
 	assert.equal(await last(run(bash, { command: "true" })), "[Allowed by reviewer]");
 	await assert.rejects(run(bash, { command: "sleep 5", timeout: 0.1 }), /timed out[^]*\n\n\[Allowed by reviewer\]$/);
 	assert.equal(await last(run(edit, { path: ".note", edits: [{ oldText: "one", newText: "two" }] })), "[Allowed by reviewer]");
-	assert.doesNotMatch(await last(run(write, { path: "note", content: "one" })), /Approved|Allowed/);
 });
 
 test("a slow reviewer hands over to the user", async () => {
@@ -145,19 +142,17 @@ test("a slow reviewer hands over to the user", async () => {
 test("the reviewer and the session file get a requested change, but no other text of the file", async () => {
 	writeFileSync(join(outside, "config"), "TOKEN=secret\nport=1\n");
 	await assert.rejects(run(edit, { path: "../outside/config", edits: [{ oldText: "port=1", newText: "port=2" }] }), /denied by user/);
-	await assert.rejects(run(write, { path: "../outside/config", content: "port=2\n" }), /denied by user/);
 	assert.deepEqual(reviews.map(({ action }) => JSON.parse(action.input)), [
 		{ file: join(outside, "config"), edits: [{ oldText: "port=1", newText: "port=2" }] },
-		{ file: join(outside, "config"), content: "port=2\n", replacesExistingFile: true },
 	]);
 	assert.doesNotMatch(JSON.stringify([reviews, entries]), /secret/);
-	assert.match(dialogs[1], /-TOKEN=secret/, "the user sees the whole change");
+	assert.match(dialogs[0], /-port=1\n\+port=2/);
 });
 
 test("a hard link in the project is reviewed", async () => {
 	writeFileSync(join(outside, "linked"), "one");
 	linkSync(join(outside, "linked"), join(project, "linked"));
-	await assert.rejects(run(write, { path: "linked", content: "two" }), /denied by user/);
+	await assert.rejects(run(edit, { path: "linked", edits: [{ oldText: "one", newText: "two" }] }), /denied by user/);
 	assert.equal(readFileSync(join(outside, "linked"), "utf8"), "one");
 });
 
@@ -181,56 +176,15 @@ test("parallel calls show one dialog at a time", async () => {
 	assert.equal(dialogs.length, 3);
 });
 
-test("ordinary project files change without a review", async () => {
-	await run(write, { path: "src/new/a.txt", content: "one" });
-	await run(edit, { path: "src/new/a.txt", edits: [{ oldText: "one", newText: "two" }] });
-	assert.equal(readFileSync(join(project, "src/new/a.txt"), "utf8"), "two");
-	assert.deepEqual([reviews, dialogs], [[], []]);
-});
-
-test("other files are reviewed, also behind links", async () => {
+test("explicit host edits require review even inside the project and resolve links before review", async () => {
+	writeFileSync(join(project, "source"), "one");
+	writeFileSync(join(outside, "config"), "one");
 	symlinkSync(outside, join(project, "link"));
-	symlinkSync(join(outside, "missing"), join(project, "broken"));
-	for (const path of ["../outside/new/x", "link/x", ".git/hooks/post-commit", ".envrc", "flake.nix"]) {
-		await assert.rejects(run(write, { path, content: "x" }), /denied by user/, path);
-		assert.equal(JSON.parse(reviews.pop().action.input).content, "x");
-		assert.equal(existsSync(join(project, path)), false);
+	for (const [path, file] of [["source", join(project, "source")], ["link/config", join(outside, "config")]]) {
+		await assert.rejects(run(edit, { path, edits: [{ oldText: "one", newText: "two" }] }), /denied by user/);
+		assert.equal(JSON.parse(reviews.pop().action.input).file, file);
+		assert.equal(readFileSync(file, "utf8"), "one");
 	}
-	assert.equal(existsSync(join(outside, "new")), false, "no directory before approval");
-	await assert.rejects(run(write, { path: "broken", content: "x" }), /broken link/);
-	approve = async () => true;
-	await run(write, { path: "link/x", content: "x" });
-	assert.equal(readFileSync(join(outside, "x"), "utf8"), "x");
-	assert.ok(dialogs.at(-1).includes(`File: ${outside}/x`));
-	// The file changes while the user reads the diff.
-	approve = async () => (writeFileSync(join(outside, "x"), "other"), true);
-	await assert.rejects(run(write, { path: "link/x", content: "y" }), /changed after preview/);
-	assert.equal(readFileSync(join(outside, "x"), "utf8"), "other");
-});
-
-test("reads outside the project are reviewed, also behind links and other spellings", async () => {
-	writeFileSync(join(project, "inside"), "INSIDE");
-	writeFileSync(join(outside, "key"), "KEY");
-	symlinkSync(join(outside, "key"), join(project, "key"));
-	assert.equal((await run(read, { path: "inside" })).content[0].text, "INSIDE");
-	assert.deepEqual(reviews, []);
-	for (const path of ["../outside/key", "key", `file://${outside}/key`]) {
-		await assert.rejects(run(read, { path }), /read denied by user/, path);
-		assert.equal(JSON.parse(reviews.pop().action.input).path, join(outside, "key"));
-		assert.ok(dialogs.pop().includes(`Path: ${outside}/key`));
-	}
-	await assert.rejects(run(read, { path: "~/missing" }), /read denied by user/);
-	answer = async () => allow;
-	const { content } = await run(read, { path: "key" });
-	assert.deepEqual(content.map(({ text }) => text), ["KEY", "[Allowed by reviewer]"]);
-});
-
-test("project files exclude siblings with the same prefix", () => {
-	assert.equal(isProjectFile("/a/b/c.ts", "/a/b"), true);
-	assert.equal(isProjectFile("/a/bc/c.ts", "/a/b"), false);
-	assert.equal(isProjectFile("/a/b/x/.env", "/a/b"), false);
-	// The project itself can be in a hidden directory.
-	assert.equal(isProjectFile("/a/.config/b/c.ts", "/a/.config/b"), true);
 });
 
 test("only complete proposals immediately preceding a reply provide context", () => {

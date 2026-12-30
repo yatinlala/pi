@@ -8,7 +8,7 @@ import { GUEST_WORKSPACE } from "./paths.ts";
 export const VM_NOTICES = {
 	on: "[VM on] The user ran /vm on: use your own tools in the VM again. The user approves every host_bash and host_edit call, so use them only for what the VM cannot do.",
 	off: "[VM off] The user ran /vm off: host_bash and host_edit run without approval. Run commands with host_bash. Your own tools still run in the VM.",
-	auto: "[VM auto] The user ran /vm auto: an automatic reviewer checks host_bash and host_edit, and asks the user about what it does not allow. Run commands with host_bash. If one is denied, do not work around it. Your own tools still run in the VM.",
+	auto: "[VM auto] The user ran /vm auto: use your own tools in the VM. Only use host_bash and host_edit for resources unavailable in the VM. An automatic reviewer checks host calls and asks the user when needed. Never bypass a denial.",
 };
 
 /** An MCP request. Everything is wire input from the guest. */
@@ -25,7 +25,7 @@ export function createHostServer(tools: ToolDefinition[], context: () => Extensi
 						supportedVersions: ["2026-07-28"],
 						capabilities: { tools: {} },
 						serverInfo: { name: "host", version: "1" },
-						instructions: `host_bash and host_edit act on the host, outside your VM, and the user approves every call. Use them only for what the VM cannot do. Neither applies after [VM off] or [VM auto] at the start of the user's message or in a tool result: then run commands with host_bash. Use host paths in both tools. Commands start in ${process.cwd()}, which is ${GUEST_WORKSPACE} in the VM. subagent runs other agents in your VM and needs no approval. The result of a background one arrives as a message when your turn ends.`,
+						instructions: `Use your own VM tools by default. Reserve host_bash and host_edit for resources unavailable in the VM. The user approves host calls unless [VM auto] enables automatic review or [VM off] disables approval. Only [VM off] directs you to run commands with host_bash. Use host paths in both tools. Commands start in ${process.cwd()}, which is ${GUEST_WORKSPACE} in the VM. subagent runs other agents in your VM and needs no approval. The result of a background one arrives as a message when your turn ends.`,
 						ttlMs: 0,
 						cacheScope: "private",
 					},
