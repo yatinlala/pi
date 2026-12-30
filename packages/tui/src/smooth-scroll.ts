@@ -41,6 +41,8 @@ export interface SmoothScrollTarget {
 export interface SmoothScrollUpdate {
 	/** Commands to write before the frame's rows. */
 	output: string;
+	/** When present, write the edge row between output and this final scroll. */
+	afterEdge?: string;
 	/** Screen rows whose cells the commands changed, so the frame must write them: `[start, end)`. */
 	dirtyStart: number;
 	dirtyEnd: number;
@@ -60,7 +62,7 @@ export class SmoothScrollRegion {
 	private position = 0;
 	private row = 0;
 	private offset = 0;
-	private edgeLine = "";
+	edgeLine = "";
 
 	get active(): boolean {
 		return this.rect !== undefined;
@@ -70,6 +72,7 @@ export class SmoothScrollRegion {
 	remove(): string {
 		if (!this.rect) return "";
 		this.rect = undefined;
+		this.edgeLine = "";
 		return REMOVE_SMOOTH_SCROLL_REGION;
 	}
 
@@ -78,6 +81,7 @@ export class SmoothScrollRegion {
 		const { rect, cellHeight, row, offset, edgeLine } = target;
 		const position = row * cellHeight - offset;
 		let output = "";
+		let afterEdge: string | undefined;
 		if (!this.rect || !sameRect(this.rect, rect) || this.cellHeight !== cellHeight) {
 			// The cells stay as they are, so the frame's comparison with the previous screen still holds.
 			this.rect = rect;
@@ -97,8 +101,8 @@ export class SmoothScrollRegion {
 			const above = offset > 0;
 			const edgeRow = above ? rect.y : rect.y + rect.height - 1;
 			output += scrollTo((above ? row - 1 : row + 1) * cellHeight);
-			output += `\x1b[${edgeRow + 1};1H\x1b[2K${edgeLine}`;
-			output += scrollTo(position);
+			output += `\x1b[${edgeRow + 1};1H\x1b[2K`;
+			afterEdge = scrollTo(position);
 			// The edge line was written across the whole screen row, also outside the region.
 			if (!rowChanged) {
 				dirtyStart = edgeRow;
@@ -112,7 +116,7 @@ export class SmoothScrollRegion {
 		this.row = row;
 		this.offset = offset;
 		this.edgeLine = edgeLine;
-		return { output, dirtyStart, dirtyEnd };
+		return { output, afterEdge, dirtyStart, dirtyEnd };
 	}
 
 	private rowAfterScrollTo(position: number): number {

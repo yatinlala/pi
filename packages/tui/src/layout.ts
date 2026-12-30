@@ -407,28 +407,28 @@ function paintBox(box: LayoutBox, screen: string[], totalWidth: number): void {
 	}
 	for (const child of box.children) paintBox(child, screen, totalWidth);
 
-	if (box.scrollView && box.scrollContentLines && box.scrollView.scrollTop > 0 && box.rect.height > 0) {
-		// Find the nearest image line above the viewport. Placeholder rows below an
-		// image line may contain padding, borders, or side-by-side text, so the search
-		// is bounded by the tallest registered image instead of by row content.
-		const scrollTop = box.scrollView.scrollTop;
-		const minRow = Math.max(0, scrollTop - getMaxKittyImageRows());
-		for (let imageRow = scrollTop - 1; imageRow >= minRow; imageRow--) {
-			const imageLine = box.scrollContentLines[imageRow] ?? "";
-			if (!isImageLine(imageLine)) continue;
-			const metadata = getKittyImageMetadata(imageLine);
-			if (!metadata) continue;
-			const hiddenRows = scrollTop - imageRow;
-			if (hiddenRows < metadata.rows) {
-				const visibleRows = Math.min(box.rect.height, metadata.rows - hiddenRows);
-				const cropped = cropKittyImageLine(imageLine, hiddenRows, visibleRows);
-				if (box.rect.x === 0 && box.rect.width >= totalWidth) screen[box.rect.y] = cropped;
-			}
-			break;
-		}
+	if (box.scrollView && box.rect.height > 0) {
+		const cropped = imageAbove(box, box.scrollView.scrollTop, box.rect.height, totalWidth);
+		if (cropped) screen[box.rect.y] = cropped;
 	}
 
 	paintScrollbar(box, screen, totalWidth);
+}
+
+/** The first visible part of an image anchored above the requested rows. */
+function imageAbove(box: LayoutBox, top: number, height: number, totalWidth: number): string | undefined {
+	if (!box.scrollContentLines || box.rect.x !== 0 || box.rect.width < totalWidth) return undefined;
+	// Placeholder rows may contain borders or text, so bound the search by the tallest image.
+	const minRow = Math.max(0, top - getMaxKittyImageRows());
+	for (let row = top - 1; row >= minRow; row--) {
+		const line = box.scrollContentLines[row] ?? "";
+		if (!isImageLine(line)) continue;
+		const metadata = getKittyImageMetadata(line);
+		if (!metadata) continue;
+		if (top - row < metadata.rows) return cropKittyImageLine(line, top - row, height);
+		break;
+	}
+	return undefined;
 }
 
 /**
@@ -438,6 +438,8 @@ function paintBox(box: LayoutBox, screen: string[], totalWidth: number): void {
 export function paintScrollContentRow(box: LayoutBox, contentRow: number, totalWidth: number): string {
 	const child = box.children[0];
 	if (!child || contentRow < 0 || contentRow >= child.rect.height) return "";
+	const cropped = imageAbove(box, contentRow, 1, totalWidth);
+	if (cropped) return cropped;
 	const shift = box.rect.y - (child.rect.y + contentRow);
 	translateBox(child, shift);
 	updateClips(child, { ...box.clip, y: box.rect.y, height: 1 });

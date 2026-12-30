@@ -5,7 +5,12 @@ import { ScrollView, type ScrollViewScrollbar } from "../src/components/scroll-v
 import { Text } from "../src/components/text.ts";
 import { VStack } from "../src/components/v-stack.ts";
 import type { Terminal } from "../src/terminal.ts";
-import { resetCapabilitiesCache, setCapabilities } from "../src/terminal-image.ts";
+import {
+	encodeKitty,
+	registerKittyImageMetadata,
+	resetCapabilitiesCache,
+	setCapabilities,
+} from "../src/terminal-image.ts";
 import { TuiAltScreen, type TuiAltScreenOptions } from "../src/tui-alt-screen.ts";
 import { stripTerminalSequences, visibleWidth } from "../src/utils.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
@@ -33,6 +38,8 @@ class SmoothTerminal extends VirtualTerminal implements Terminal {
 	image: { width: number; height: number; pixels: Buffer } | undefined;
 	/** Pixels from the top of the screen to the thumb image. */
 	thumbTop: number | undefined;
+	placements: { row: number; rows: number; sourceY: number }[] = [];
+	uploads = 0;
 	written = "";
 	cellHeight = CELL_HEIGHT;
 
@@ -75,6 +82,12 @@ class SmoothTerminal extends VirtualTerminal implements Terminal {
 		const keys = new Map(body.split(",").map((pair) => pair.split("=") as [string, string]));
 		if (keys.get("a") === "d") {
 			this.thumbTop = undefined;
+			if (keys.get("d") === "a") this.placements = this.placements.filter(({ row, rows }) => row + rows <= 0);
+			if (keys.get("d") === "i" && keys.get("i") === "123") this.placements = [];
+		} else if (keys.get("i") === "123") {
+			if (keys.get("a") === "T") this.uploads++;
+			assert.strictEqual(this.uploads, 1);
+			this.placements.push({ row, rows: Number(keys.get("r")), sourceY: Number(keys.get("y") ?? 0) });
 		} else if (keys.get("a") === "t") {
 			assert.ok(payload.length <= 4096, "one graphics command holds at most 4096 bytes");
 			const pixels = inflateSync(Buffer.from(payload, "base64"));
@@ -131,6 +144,7 @@ class SmoothTerminal extends VirtualTerminal implements Terminal {
 	}
 
 	private moveRows(region: Region, count: number): void {
+		for (const placement of this.placements) placement.row -= count;
 		for (let step = 0; step < Math.abs(count); step++) {
 			const cells = this.cells(region);
 			if (count > 0) {
@@ -421,6 +435,39 @@ describe("smooth scrollbar", () => {
 	const pointer = (type: number, pixelY: number, held: number) =>
 		`\x1b[>${type}:1;${COLUMNS};${Math.floor(pixelY / CELL_HEIGHT) + 1};395;${pixelY};${held};1;1:0${type === 3 ? "" : ";1;1"}M`;
 	const thumbCells = (terminal: SmoothTerminal) => terminal.grid.filter((line) => /[┃█]/.test(line)).length;
+
+	it("scrolls an image through both partial rows without gaps, duplicates or repeated uploads", async () => {
+		const lines = Array.from({ length: 60 }, (_, index) => `line ${index}`);
+		registerKittyImageMetadata({ imageId: 123, columns: 4, rows: 3, widthPx: 40, heightPx: 60 });
+		lines.splice(48, 3, encodeKitty("AAAA", { imageId: 123, columns: 4, rows: 3, moveCursor: false }), "", "");
+		const { terminal, tui, send } = await setup({
+			lines,
+			scrollbar: "hidden",
+			tui: { scrollToEndIndicator: undefined },
+		});
+		let position = MAX_POSITION;
+		for (const delta of [-65, -2, -20, -30, -80, -39, 2, 7, 20, 61, 43, 20, -3, 20, 10]) {
+			await send(scroll(delta));
+			position += delta;
+			assert.strictEqual(terminal.region?.position, position);
+			const visible = [];
+			for (const { row, rows, sourceY } of terminal.placements) {
+				for (let i = 0; i < rows; i++) {
+					const contentRow: number = terminal.region.row + row + i;
+					assert.strictEqual(sourceY + i * CELL_HEIGHT, (contentRow - 48) * CELL_HEIGHT);
+					visible.push(contentRow);
+				}
+			}
+			const expected = [48, 49, 50].filter(
+				(row) => (row + 1) * CELL_HEIGHT > position && row * CELL_HEIGHT < position + 6 * CELL_HEIGHT,
+			);
+			assert.deepStrictEqual(
+				visible.sort((a, b) => a - b),
+				expected,
+			);
+		}
+		tui.stop();
+	});
 
 	it("moves the thumb by pixels in the theme's color, over an unbroken track", async () => {
 		const { terminal, tui, send } = await setup({ scrollbar: "always", thumbStyle });

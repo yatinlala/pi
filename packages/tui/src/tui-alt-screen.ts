@@ -46,6 +46,7 @@ import {
 	deleteKittyImage,
 	getCapabilities,
 	getCellDimensions,
+	getKittyImageMetadata,
 	getKittyImagePlacement,
 	getKittyImagePlacementRows,
 	type ImageProtocol,
@@ -2065,9 +2066,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	/**
 	 * Where the smooth scroll region must be for this frame, or undefined when the transcript has to be drawn on whole
-	 * rows: while something that does not scroll with it covers it, or it shows an image, which pi crops by rows itself.
+	 * rows: while something that does not scroll with it covers it, such as an overlay.
 	 */
-	private getSmoothScrollTarget(layout: LayoutFrame, screen: readonly string[]): SmoothScrollTarget | undefined {
+	private getSmoothScrollTarget(layout: LayoutFrame): SmoothScrollTarget | undefined {
 		const cellHeight = getCellDimensions().heightPx;
 		const scrollView = layout.primaryScrollView;
 		if (!this.smoothScrollReady || !scrollView || this.hasOverlay()) return undefined;
@@ -2080,10 +2081,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			height: box.rect.height - (this.scrollToEndIndicatorRect ? 1 : 0),
 		};
 		if (rect.height < 2) return undefined;
-		for (let row = 0; row < rect.y + rect.height; row++) {
-			const line = screen[row] ?? "";
-			if (isImageLine(line) && row + (getKittyImagePlacementRows(line) ?? 1) > rect.y) return undefined;
-		}
 		const row = scrollView.scrollTop;
 		const offset = scrollView.rowOffset;
 		const edgeRow = offset > 0 ? row - 1 : row + rect.height;
@@ -2129,7 +2126,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	/** One content row of a scroll view as the frame would write it, for a row outside the viewport. */
 	private renderScrollContentRow(layout: LayoutFrame, box: LayoutBox, contentRow: number): string {
 		const line = paintScrollContentRow(box, contentRow, layout.width);
-		if (isImageLine(line)) return "";
+		if (isImageLine(line)) {
+			// With the end indicator, the viewport crop already includes the row below the region.
+			if (this.scrollToEndIndicatorRect && contentRow >= box.scrollView!.scrollTop) return "";
+			return line;
+		}
 		let screen = Array.from({ length: box.rect.y + 1 }, () => "");
 		screen[box.rect.y] = this.resolveFakeCursor(line);
 		screen = this.applySearchHighlights(screen, layout, contentRow);
@@ -2170,8 +2171,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const unflashedScreen = screen;
 		screen = this.compositeFlashes(screen, width, height);
 		const flashedScreen = screen;
-		const smoothScrollTarget =
-			flashedScreen === unflashedScreen ? this.getSmoothScrollTarget(nextLayout, screen) : undefined;
+		const smoothScrollTarget = flashedScreen === unflashedScreen ? this.getSmoothScrollTarget(nextLayout) : undefined;
 		// Decides whether the thumb is on a row or between two, so it comes before the thumb.
 		if (!smoothScrollTarget) nextLayout.primaryScrollView?.clearRowOffset();
 		const primaryBox = nextLayout.primaryScrollView && getScrollViewBox(nextLayout, nextLayout.primaryScrollView);
@@ -2196,11 +2196,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 		const fullRedraw =
 			this.previousScreen.length === 0 || this.previousScreenWidth !== width || this.previousScreenHeight !== height;
+		const previousEdge = this.smoothScrollRegion.edgeLine;
 		let regionOutput = "";
 		if (fullRedraw && this.smoothScrollReady) {
 			// The terminal drops its regions on a resize, and a new font size changes the cell size.
 			regionOutput = this.smoothScrollRegion.remove();
 			this.terminal.write(CELL_SIZE_QUERY);
+		}
+		const edgeLine = smoothScrollTarget?.edgeLine ?? "";
+		const edgeImage = isImageLine(edgeLine);
+		const hadEdgeImage = isImageLine(previousEdge);
+		// Replacing screen placements also deletes the placement in the partially visible row.
+		if (edgeImage && screen.some((line, row) => line !== this.previousScreen[row])) {
+			this.smoothScrollRegion.edgeLine = "";
 		}
 		const smoothUpdate = smoothScrollTarget
 			? this.smoothScrollRegion.update(smoothScrollTarget)
@@ -2225,13 +2233,23 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				}
 				return false;
 			});
-		const imagesNeedRedraw = imageAnchorsNeedRedraw || imageCellsNeedRedraw;
+		const imagesNeedRedraw =
+			imageAnchorsNeedRedraw ||
+			imageCellsNeedRedraw ||
+			(edgeImage && smoothUpdate.afterEdge !== undefined) ||
+			(hadEdgeImage && !edgeImage);
 		const redrawImages = fullRedraw || imagesNeedRedraw;
 		const hadUploadedKittyImages = this.uploadedKittyImages.size > 0;
 		const preparedKittyScreen =
 			redrawImages && this.imageProtocol === "kitty"
-				? this.prepareKittyScreen(screen)
+				? this.prepareKittyScreen(edgeImage ? [edgeLine, ...screen] : screen)
 				: { lines: screen, evictedImageDeletion: "" };
+
+		if (smoothUpdate.afterEdge !== undefined) {
+			// The edge is written before the screen, so it uploads a shared image first.
+			regionOutput += edgeImage && this.imageProtocol === "kitty" ? preparedKittyScreen.lines.shift()! : edgeLine;
+			regionOutput += smoothUpdate.afterEdge;
+		}
 
 		let buffer = BEGIN_SYNCHRONIZED_OUTPUT;
 		if (fullRedraw) {
@@ -2246,6 +2264,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		} else if (imagesNeedRedraw) {
 			if (this.imageProtocol === "iterm2") buffer += "\x1b[2J";
 			else if (this.imageProtocol === "kitty") buffer += deleteAllKittyPlacements();
+		}
+		// Kitty's d=a skips placements entirely above screen row zero, including a retained edge row.
+		if (redrawImages && hadEdgeImage) {
+			const image = getKittyImageMetadata(previousEdge);
+			if (image) buffer += `\x1b_Ga=d,d=i,i=${image.imageId},q=2\x1b\\`;
 		}
 		buffer += preparedKittyScreen.evictedImageDeletion;
 		// Before the rows: scrolling moves the cells they are written to.
