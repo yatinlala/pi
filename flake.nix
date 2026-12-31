@@ -23,7 +23,10 @@
         '';
       };
     in {
-      packages.${system}.default = bun;
+      packages.${system} = {
+        default = bun;
+        gondolin = pkgs.callPackage ./pi-config/extensions/gondolin/daemon.nix { };
+      };
       devShells.${system}.default = pkgs.mkShell {
         packages = [ bun pkgs.nodejs_24 pkgs.git pkgs.tmux pkgs.rustup ];
       };

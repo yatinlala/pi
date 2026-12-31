@@ -1,0 +1,304 @@
+diff --git a/docs/environment.md b/docs/environment.md
+index 91d8a07..5f1883a 100644
+--- a/docs/environment.md
++++ b/docs/environment.md
+@@ -21,6 +21,7 @@ Paths under `~/.cache/gondolin` move to `$XDG_CACHE_HOME/gondolin` when
+ | --- | --- | --- |
+ | `GONDOLIN_DEFAULT_IMAGE` | SDK, static CLI, daemon | Image selector used when none is given (`name:tag`, build id or directory). Default: `alpine-base:latest` |
+ | `GONDOLIN_GUEST_DIR` | SDK, static CLI, daemon | Asset directory (`manifest.json`, kernel, initramfs, rootfs, optional krun boot assets) used instead of the default image; also searched for the assets of a checkpoint on resume |
++| `GONDOLIN_TLS_INTERCEPT_HOSTS` | daemon | Comma-separated host patterns whose TLS is decrypted for HTTP hooks and secrets. TLS to other hosts is relayed unchanged: the guest gets the server's own certificate, request hooks do not run, and only the ip policy applies, to the host in the ClientHello. Default: all TLS is decrypted |
+ | `GONDOLIN_GUEST_DHCP` | daemon | `1`: configure the guest network with DHCP instead of passing `gondolin.net=` on the kernel command line (for images whose init cannot apply it). Default: off |
+ | `GONDOLIN_IMAGE_STORE` | SDK, static CLI, daemon | Local image store (refs and objects). Default: `~/.cache/gondolin/images` |
+ | `GONDOLIN_IMAGE_REGISTRY_URL` | SDK, static CLI, daemon | URL of the builtin image registry JSON. Default: `https://raw.githubusercontent.com/earendil-works/gondolin/main/builtin-image-registry.json` |
+diff --git a/native/crates/gondolin-egress/src/lib.rs b/native/crates/gondolin-egress/src/lib.rs
+index 6e7401a..345d19f 100644
+--- a/native/crates/gondolin-egress/src/lib.rs
++++ b/native/crates/gondolin-egress/src/lib.rs
+@@ -8,7 +8,8 @@
+ //! first bytes are classified (HTTP/1.x request line, TLS ClientHello, SSH
+ //! banner on SSH ports) and everything else is reset. HTTP is bridged by a
+ //! `gondolin-http` server per flow, TLS is terminated with a per-host leaf certificate
+-//! (MITM) and then bridged the same way.
++//! (MITM) and then bridged the same way. With `tls_intercept_hosts`, TLS to any
++//! other host is relayed without decrypting it.
+ 
+ mod body;
+ mod classify;
+@@ -24,6 +25,7 @@ mod policy;
+ mod remote;
+ mod secrets;
+ pub mod system_roots;
++mod tls;
+ mod upstream;
+ mod ws;
+ pub mod x509;
+@@ -98,6 +100,8 @@ pub(crate) struct Shared {
+     pub tls_client: Arc<rustls::ClientConfig>,
+     pub mitm: Option<Arc<MitmAuthority>>,
+     pub concurrency: Arc<Semaphore>,
++    /// hosts whose TLS is decrypted (`None`: all)
++    pub tls_intercept_hosts: Option<Vec<String>>,
+     pub tcp_hosts: Vec<TcpHostMapping>,
+     /// SSH sniff ports and proxy (set once at startup)
+     pub ssh: std::sync::RwLock<SshState>,
+@@ -163,6 +167,7 @@ impl Egress {
+                 tls_client: tls,
+                 mitm,
+                 concurrency,
++                tls_intercept_hosts: config.tls_intercept_hosts,
+                 tcp_hosts: config.tcp_hosts,
+                 ssh: std::sync::RwLock::new(SshState {
+                     ports: config.ssh.map(|s| s.ports).unwrap_or_default(),
+@@ -272,6 +277,29 @@ impl FlowHandler for Egress {
+                 }
+             };
+ 
++            if class == Classification::Tls
++                && let Some(hosts) = &shared.tls_intercept_hosts
++            {
++                let host = match tls::read_server_name(&mut stream, &mut buf).await {
++                    Ok(name) => name.unwrap_or_else(|| meta.dst.ip().to_string()),
++                    Err(err) => {
++                        gondolin_log::debug!(target: "gondolin::egress", "tls client hello failed: {err} flow={}", id);
++                        control.abort();
++                        return;
++                    }
++                };
++                if !matches_any_host(&host, hosts) {
++                    gondolin_log::debug!(target: "gondolin::egress", "tls relay {host}:{} flow={}", meta.dst.port(), id);
++                    if let Err(err) =
++                        tls::relay(&shared.engine, &host, meta.dst.port(), stream, &buf).await
++                    {
++                        gondolin_log::debug!(target: "gondolin::egress", "tls relay {host} ended: {err} flow={}", id);
++                        control.abort();
++                    }
++                    return;
++                }
++            }
++
+             let prefixed = Lingering::new(Prefixed { prefix: buf.freeze(), inner: stream });
+             match class {
+                 Classification::Http { method } if method == "CONNECT" => {
+diff --git a/native/crates/gondolin-egress/src/tls.rs b/native/crates/gondolin-egress/src/tls.rs
+new file mode 100644
+index 0000000..5e374d7
+--- /dev/null
++++ b/native/crates/gondolin-egress/src/tls.rs
+@@ -0,0 +1,57 @@
++//! TLS connections that are relayed instead of decrypted (`tls_intercept_hosts`).
++
++use std::io;
++
++use bytes::BytesMut;
++use rustls::server::Acceptor;
++use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
++
++use crate::error::BoxError;
++use crate::policy::PolicyEngine;
++use crate::upstream::connect_any;
++
++/// Reads the rest of the ClientHello into `buf`, which holds its first bytes,
++/// and returns the requested server name. Nothing is sent to the guest.
++pub async fn read_server_name(
++    stream: &mut (impl AsyncRead + Unpin),
++    buf: &mut BytesMut,
++) -> io::Result<Option<String>> {
++    // rustls limits the size of the ClientHello, and with it that of `buf`
++    let mut acceptor = Acceptor::default();
++    let mut parsed = 0;
++    loop {
++        while parsed < buf.len() {
++            parsed += acceptor.read_tls(&mut &buf[parsed..])?;
++            match acceptor.accept() {
++                Ok(Some(hello)) => {
++                    return Ok(hello.client_hello().server_name().map(str::to_string));
++                }
++                Ok(None) => {}
++                Err((err, _)) => return Err(io::Error::new(io::ErrorKind::InvalidData, err)),
++            }
++        }
++        if stream.read_buf(buf).await? == 0 {
++            return Err(io::ErrorKind::UnexpectedEof.into());
++        }
++    }
++}
++
++/// Connects to `host`, subject to the ip policy, and copies bytes both ways,
++/// starting with `received` from the guest.
++pub async fn relay(
++    policy: &PolicyEngine,
++    host: &str,
++    port: u16,
++    mut guest: impl AsyncRead + AsyncWrite + Unpin,
++    received: &[u8],
++) -> Result<(), BoxError> {
++    let addresses =
++        policy.allowed_addresses(host, "https", port).await.map_err(|err| err.to_string())?;
++    if addresses.is_empty() {
++        return Err("blocked by policy".into());
++    }
++    let mut upstream = connect_any(&addresses, port).await?;
++    upstream.write_all(received).await?;
++    tokio::io::copy_bidirectional(&mut guest, &mut upstream).await?;
++    Ok(())
++}
+diff --git a/native/crates/gondolin-egress/src/upstream.rs b/native/crates/gondolin-egress/src/upstream.rs
+index b292c2b..f7e2b68 100644
+--- a/native/crates/gondolin-egress/src/upstream.rs
++++ b/native/crates/gondolin-egress/src/upstream.rs
+@@ -141,7 +141,7 @@ impl Connect for GuardedConnector {
+     }
+ }
+ 
+-async fn connect_any(addrs: &[IpAddr], port: u16) -> std::io::Result<TcpStream> {
++pub(crate) async fn connect_any(addrs: &[IpAddr], port: u16) -> std::io::Result<TcpStream> {
+     let mut last_err = None;
+     for ip in addrs {
+         match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(SocketAddr::new(*ip, port)))
+diff --git a/native/crates/gondolin-egress/tests/tls_relay.rs b/native/crates/gondolin-egress/tests/tls_relay.rs
+new file mode 100644
+index 0000000..a8ac659
+--- /dev/null
++++ b/native/crates/gondolin-egress/tests/tls_relay.rs
+@@ -0,0 +1,99 @@
++//! `tls_intercept_hosts`: TLS to unlisted hosts is relayed without decrypting it.
++
++mod common;
++
++use std::sync::Arc;
++use std::sync::atomic::Ordering;
++
++use common::*;
++use gondolin_egress::NoHooks;
++use http::Response;
++use rustls::pki_types::ServerName;
++use tokio::io::{AsyncReadExt, AsyncWriteExt};
++
++fn intercept_only(host: &str, internal: bool, ca: &TestCa) -> Harness {
++    let mut cfg = config(internal.then(open_rules), Some(ca));
++    cfg.tls_intercept_hosts = Some(vec![host.into()]);
++    Harness::new(cfg, Arc::new(NoHooks))
++}
++
++/// An HTTPS server with a certificate for `name`.
++async fn https_upstream(ca: &TestCa, name: &str, alpn: &[&[u8]]) -> std::net::SocketAddr {
++    let mut server = ca.server_config(&[name]);
++    server.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
++    upstream(handler(|_| async { Response::new(body("upstream")) }), Some(server)).await
++}
++
++#[tokio::test]
++async fn unlisted_hosts_get_the_upstream_certificate() {
++    let mitm = TestCa::new("mitm");
++    let real = TestCa::new("real");
++    let addr = https_upstream(&real, "site.test", &[b"http/1.1"]).await;
++    let h = intercept_only("listed.test", true, &mitm);
++    h.resolver.set("site.test", vec![vec!["127.0.0.1"]]);
++
++    let (guest, _) = h.open(addr.port());
++    // trusts only the upstream's CA
++    let mut tls = tokio_rustls::TlsConnector::from(Arc::new(real.client_config()))
++        .connect(ServerName::try_from("site.test").unwrap(), guest)
++        .await
++        .unwrap();
++    tls.write_all(b"GET / HTTP/1.1\r\nHost: site.test\r\nConnection: close\r\n\r\n").await.unwrap();
++    assert_eq!(parse(&read_to_end(&mut tls).await).text(), "upstream");
++}
++
++#[tokio::test]
++async fn listed_hosts_are_still_decrypted() {
++    let mitm = TestCa::new("mitm");
++    let h = intercept_only("listed.test", true, &mitm);
++    // trusts only the MITM CA
++    h.tls(&mitm, "LISTED.test").await;
++}
++
++/// A ClientHello split across reads reaches the upstream complete and unchanged,
++/// and closing one direction leaves the other open.
++#[tokio::test]
++async fn relayed_bytes_are_unchanged() {
++    let mut client = rustls::ClientConnection::new(
++        Arc::new(TestCa::new("x").client_config()),
++        ServerName::try_from("site.test").unwrap(),
++    )
++    .unwrap();
++    let mut sent = Vec::new();
++    client.write_tls(&mut sent).unwrap();
++    sent.extend_from_slice(b"arbitrary bytes after the hello");
++
++    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let port = listener.local_addr().unwrap().port();
++    let received = tokio::spawn(async move {
++        let (mut s, _) = listener.accept().await.unwrap();
++        let mut all = Vec::new();
++        s.read_to_end(&mut all).await.unwrap();
++        s.write_all(b"reply after eof").await.unwrap();
++        all
++    });
++    let h = intercept_only("listed.test", true, &TestCa::new("mitm"));
++    h.resolver.set("site.test", vec![vec!["127.0.0.1"]]);
++    let (mut guest, _) = h.open(port);
++    for chunk in sent.chunks(7) {
++        guest.write_all(chunk).await.unwrap();
++        tokio::task::yield_now().await;
++    }
++    guest.shutdown().await.unwrap();
++    assert_eq!(read_to_end(&mut guest).await, b"reply after eof");
++    assert_eq!(received.await.unwrap(), sent);
++}
++
++#[tokio::test]
++async fn internal_addresses_stay_blocked() {
++    let ca = TestCa::new("ca");
++    let addr = https_upstream(&ca, "rebind.test", &[]).await;
++    let h = intercept_only("listed.test", false, &ca);
++    h.resolver.set("rebind.test", vec![vec!["127.0.0.1"]]);
++    let (guest, abort) = h.open(addr.port());
++    let result = tokio_rustls::TlsConnector::from(Arc::new(ca.client_config()))
++        .connect(ServerName::try_from("rebind.test").unwrap(), guest)
++        .await;
++    assert!(result.is_err());
++    assert!(abort.0.load(Ordering::SeqCst));
++}
+diff --git a/native/crates/gondolin-proto/src/net.rs b/native/crates/gondolin-proto/src/net.rs
+index c9a5753..fba940e 100644
+--- a/native/crates/gondolin-proto/src/net.rs
++++ b/native/crates/gondolin-proto/src/net.rs
+@@ -25,6 +25,9 @@ gondolin_wire::wire_struct! {
+         pub limits: NetLimits = NetConfig::default().limits,
+         /// CA used to sign MITM leaf certificates (absent: TLS flows are blocked)
+         pub mitm: Option<MitmCaConfig>,
++        /// hosts (patterns) whose TLS is decrypted; TLS to other hosts is relayed
++        /// unchanged. Absent: all TLS is decrypted
++        pub tls_intercept_hosts: Option<Vec<String>>,
+         /// explicit `tcp.hosts` mappings (raw tunnels, no HTTP mediation)
+         pub tcp_hosts: Vec<TcpHostMapping> = NetConfig::default().tcp_hosts => skip_if Vec::is_empty,
+         /// SSH egress (sniffed `SSH-` banners); absent: SSH is not recognized
+@@ -46,6 +49,7 @@ impl Default for NetConfig {
+             djs_hooks: None,
+             limits: NetLimits::default(),
+             mitm: None,
++            tls_intercept_hosts: None,
+             tcp_hosts: Vec::new(),
+             ssh: None,
+             upstream_ca_pems: Vec::new(),
+diff --git a/native/crates/gondolind/src/net.rs b/native/crates/gondolind/src/net.rs
+index 53dbd0f..9c26eb9 100644
+--- a/native/crates/gondolind/src/net.rs
++++ b/native/crates/gondolind/src/net.rs
+@@ -224,10 +224,14 @@ impl Net {
+ 
+     /// Like [`Net::new`], reporting open flows to `activity`.
+     pub fn with_activity<R: ControllerRequests>(
+-        config: ConfigureNet,
++        mut config: ConfigureNet,
+         controller: Arc<R>,
+         activity: Option<ActivityHandle>,
+     ) -> Result<Self, NetError> {
++        if let Ok(hosts) = std::env::var("GONDOLIN_TLS_INTERCEPT_HOSTS") {
++            config.egress.tls_intercept_hosts =
++                Some(gondolin_egress::unique_hosts(hosts.split(',')));
++        }
+         let ssh = match &config.egress.ssh {
+             Some(ssh) => {
+                 let proxy = gondolin_sshproxy::SshProxy::new(

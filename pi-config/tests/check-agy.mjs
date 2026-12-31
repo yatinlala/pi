@@ -12,6 +12,8 @@ import { boot } from "../extensions/gondolin/machine.ts";
 import { ReadonlyProvider, RealFSProvider } from "../extensions/gondolin/node_modules/@earendil-works/gondolin/dist/src/index.js";
 import { hostTools } from "../extensions/gondolin/host-bash.ts";
 
+// The fake Gemini API gets only requests that Gondolin decrypts.
+process.env.GONDOLIN_TLS_INTERCEPT_HOSTS = "*";
 const root = await mkdtemp(join(tmpdir(), "pi-agy-"));
 const project = join(root, "project");
 const login = join(root, "login");

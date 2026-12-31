@@ -36,11 +36,9 @@ function createDisk(disk: string) {
 	}
 }
 
-// The compiled Pi binary cannot resolve packages on disk.
-process.env.GONDOLIN_NATIVE_BIN ??= path.join(
-	process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent"),
-	"extensions/gondolin/node_modules/@earendil-works/gondolin-native-linux-x64/bin/gondolin",
-);
+const EXTENSION = path.join(process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent"), "extensions/gondolin");
+// The only hosts that need the HTTP hooks. Others get an untouched connection, so guests see their real certificates.
+process.env.GONDOLIN_TLS_INTERCEPT_HOSTS = "api.anthropic.com,pi-host.invalid";
 
 // Gondolin only exposes the root drive. This launcher adds the disk it is named
 // after, the agents' read-only disks, a balloon that returns freed guest memory to
@@ -63,6 +61,8 @@ ${Object.entries(agents).map(([name, disk]) => `  -drive "file=\${0%/projects/*}
 
 /** Start a guest. `agents` has a disk for each agent, by name, to use instead of its mounted directory. */
 export async function boot(project: string, disk: string, mounts: Record<string, VirtualProvider>, httpHooks?: HttpHooks, agents: Record<string, string> = {}) {
+	// Gondolin with tls-intercept-hosts.patch, built by build.sh. The extension can be a link.
+	process.env.GONDOLIN_NATIVE_BIN ??= path.resolve(fs.realpathSync(EXTENSION), "../../build/gondolin-daemon/bin/gondolin");
 	if (!fs.existsSync(disk)) createDisk(disk);
 	const qemuPath = `${disk}.qemu-x86_64`;
 	// Gondolin checks QEMU's features again whenever this file changes.

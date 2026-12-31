@@ -7,6 +7,7 @@ util-linux, direnv, curl, uv and Node. From this directory:
 npm ci --ignore-scripts
 npm run build
 node ../../tests/check-vm.mjs
+node ../../tests/check-tls.mjs
 node ../../tests/check-host-store.mjs
 ```
 
@@ -230,6 +231,16 @@ substitutes the token only for HTTPS Messages requests. Remove the host file
 to disable future calls. Run `bun pi-config/tests/check-claude.mjs` from the
 repository root to test the CLI in a fresh VM with a dummy token and local reply.
 
+## HTTPS
+
+Pi decrypts guest HTTPS only for `api.anthropic.com`, to insert the Claude token and read the usage headers, and for
+`pi-host.invalid`, which serves the host tools to agy. The list is in `machine.ts`. Gondolin connects the guest to
+any other host without decrypting, so programs with their own certificate list, such as Java and Android browsers,
+work normally. It takes the host from the start of the TLS connection and still blocks internal addresses.
+
+Gondolin has no such setting. `tls-intercept-hosts.patch` adds it, and `npm run build` builds the patched daemon from
+`daemon.nix`. After an update of the Gondolin package, set the same version and new hashes in `daemon.nix`, and rebase the patch if needed.
+
 ## Nix packages
 
 Guests read the host's `/nix/store` through a read-only Gondolin mount. The
@@ -292,4 +303,4 @@ Use Read on the PNG. Coordinates are logical, screenshots are physical pixels.
 The guest reports free blocks as small as 16 KiB to the host, even during a build.
 After all agents and user shells have been idle for five minutes, Pi asks Linux once to reclaim the size of the
 inactive file cache. If the guest's one-minute load average is at least 0.25, Pi checks again five minutes later.
-New work cancels the pending check.
+New work cancels the pending check. Temporary system disks are in `/var/tmp` on the host.
