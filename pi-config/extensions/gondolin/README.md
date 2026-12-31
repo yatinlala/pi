@@ -8,6 +8,7 @@ npm ci --ignore-scripts
 npm run build
 node ../../tests/check-vm.mjs
 node ../../tests/check-tls.mjs
+node ../../tests/check-phone.mjs
 node ../../tests/check-host-store.mjs
 ```
 
@@ -300,7 +301,13 @@ desktop stop
 
 Use Read on the PNG. Coordinates are logical, screenshots are physical pixels.
 
-The guest reports free blocks as small as 16 KiB to the host, even during a build.
+Run `phone --help` for an Android emulator, for example `phone start`, then `adb install -r app.apk` and
+`phone screenshot /tmp/phone.png`. It needs nested virtualization on the host (`/sys/module/kvm_*/parameters/nested`)
+and about 4 GB of the guest's 8 GB. If the guest runs out of memory, the phone is stopped first. The emulator and
+the latest stable Android come from nixpkgs through `phone.nix`. `npm run build` puts them in the host's store,
+which all guests share. Update the nixpkgs input of Pi's flake for a newer Android.
+
+A guest can use up to 8 GiB. It reports free blocks as small as 16 KiB to the host, even during a build.
 After all agents and user shells have been idle for five minutes, Pi asks Linux once to reclaim the size of the
 inactive file cache. If the guest's one-minute load average is at least 0.25, Pi checks again five minutes later.
 New work cancels the pending check. Temporary system disks are in `/var/tmp` on the host.

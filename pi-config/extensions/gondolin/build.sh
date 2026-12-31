@@ -3,6 +3,7 @@ set -eu
 config=$PWD/build-config.json
 mkdir -p ../../build/gondolin
 nix --extra-experimental-features 'nix-command flakes' build ../../..#gondolin --out-link ../../build/gondolin-daemon
+nix --extra-experimental-features 'nix-command flakes' build ../../..#phone --out-link ../../build/phone
 cd ../../build/gondolin
 uv pip install --target guest-search --only-binary :all: --python-version 3.12 --python-platform x86_64-unknown-linux-musl ddgs==9.16.1 click==8.5.1 lxml==6.2.1 primp==2.0.2
 curl -fsSL https://raw.githubusercontent.com/nix-community/nix-direnv/4.0.0/direnvrc -o nix-direnv

@@ -5,7 +5,11 @@
   outputs = { nixpkgs, ... }:
     let
       system = "x86_64-linux";
-      pkgs = import nixpkgs { inherit system; };
+      pkgs = import nixpkgs {
+        inherit system;
+        # For the Android emulator in the phone package.
+        config = { allowUnfree = true; android_sdk.accept_license = true; };
+      };
       bun = pkgs.stdenv.mkDerivation rec {
         pname = "bun";
         version = "1.5.0";
@@ -26,6 +30,7 @@
       packages.${system} = {
         default = bun;
         gondolin = pkgs.callPackage ./pi-config/extensions/gondolin/daemon.nix { };
+        phone = pkgs.callPackage ./pi-config/extensions/gondolin/phone.nix { };
       };
       devShells.${system}.default = pkgs.mkShell {
         packages = [ bun pkgs.nodejs_24 pkgs.git pkgs.tmux pkgs.rustup ];

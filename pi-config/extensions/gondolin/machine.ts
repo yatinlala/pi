@@ -78,7 +78,7 @@ export async function boot(project: string, disk: string, mounts: Record<string,
 		httpHooks,
 		sandbox: { imagePath: "pi-dev:nix", vmm: "qemu", qemuPath, machineType: "microvm", autoRestart: false },
 		tmpfs: {}, // Keep build scratch space on the disposable disk, not in RAM.
-		memory: "6G",
+		memory: "8G",
 		cpus: 6,
 		env: { XDG_CACHE_HOME: "/cache", RUSTUP_HOME: "/cache/rustup", CARGO_HOME: "/cache/cargo", NIX_SSL_CERT_FILE: "/run/gondolin/ca-certificates.crt" },
 		vfs: { mounts: { ...mounts, "/host/direnv": new RealFSProvider(approvals), "/host/nix/store": new ReadonlyProvider(new RealFSProvider("/nix/store")) } },
@@ -193,6 +193,7 @@ async function initialize(vm: VM, packages: Buffer, gitIdentity: string[], appro
 				adduser -SH -G nixbld nixbld$n
 				addgroup nixbld$n nixbld
 			done
+			ln -s /pi-config/build/phone/bin/phone /pi-config/build/phone/bin/adb /usr/local/bin/
 			# After a build, free memory can be fragmented. Report blocks as small as 16 KiB (four pages).
 			echo 2 > /sys/module/page_reporting/parameters/page_reporting_order
 			export NIX_SSL_CERT_FILE=/run/gondolin/ca-certificates.crt

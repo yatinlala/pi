@@ -1,0 +1,102 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export ANDROID_HOME=@sdk@ ANDROID_AVD_HOME=/cache/phone
+export ANDROID_SDK_ROOT=$ANDROID_HOME ANDROID_EMULATOR_HOME=$ANDROID_AVD_HOME ANDROID_SERIAL=emulator-5554
+log=${XDG_RUNTIME_DIR:?}/phone.log
+emulator=$(readlink -f "$ANDROID_HOME/emulator")
+image=$(cd "$ANDROID_HOME" && echo system-images/*/default/x86_64)
+avd=$ANDROID_AVD_HOME/${image//\//-}.avd
+adb() { "$ANDROID_HOME/platform-tools/adb" "$@"; }
+running() { [[ $(adb get-state 2>/dev/null) == device ]]; }
+
+case ${1:---help} in
+    -h|--help)
+        cat <<HELP
+Android emulator without a window. All commands and agents in this VM share one phone.
+  phone start [--width 1080] [--height 2280] [-- EMULATOR_OPTION...]
+  phone status | stop
+  phone screenshot FILE.png
+  phone tap X Y | swipe X1 Y1 X2 Y2 [MILLISECONDS]   (screenshot pixels)
+  phone type 'text' | key BACK                       (ASCII text, Android key names)
+  phone ui                                           (visible texts, with the center of each)
+Use adb for everything else, for example adb install -r app.apk or adb logcat.
+Apps and data stay in $ANDROID_AVD_HOME. Erase them with: phone start -- -wipe-data
+Apps need x86_64 or no native code. There is no Play Store.
+phone ui turns off other accessibility services while it runs. Do not use it to test one.
+Log: $log
+HELP
+        exit ;;
+    start)
+        shift
+        width=1080 height=2280
+        while (($#)); do
+            case $1 in
+                --width) width=$2 ;;
+                --height) height=$2 ;;
+                --) shift; break ;;
+                *) echo "Unknown option: $1" >&2; exit 2 ;;
+            esac
+            shift 2
+        done
+        [[ $width =~ ^[1-9][0-9]*$ && $height =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid screen size' >&2; exit 2; }
+        if running; then echo 'Phone already running; stop it first' >&2; exit 1; fi
+        if grep -qw svm /proc/cpuinfo; then sudo modprobe kvm_amd; else sudo modprobe kvm_intel; fi
+        sudo chown pi /dev/kvm
+        mkdir -p "$avd"
+        printf 'path=%s\n' "$avd" > "${avd%.avd}.ini"
+        cat > "$avd/config.ini" <<CONFIG
+abi.type=x86_64
+hw.cpu.arch=x86_64
+hw.cpu.ncore=4
+hw.keyboard=yes
+hw.lcd.density=420
+hw.lcd.width=$width
+hw.lcd.height=$height
+image.sysdir.1=$image/
+disk.dataPartition.size=8G
+CONFIG
+        # If memory runs out, the kernel stops the phone first. The default software renderer crashes when an app
+        # plays video. The emulator raises hw.ramSize to at least 4 GB, which is too much for this VM, but not -m.
+        (
+            printf 1000 > /proc/self/oom_score_adj
+            exec setsid "$emulator/emulator" -avd "$(basename "$avd" .avd)" -port 5554 -gpu swangle \
+                -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics "$@" -qemu -m 2560
+        ) </dev/null >"$log" 2>&1 &
+        pid=$!
+        for i in {1..240}; do
+            if [[ $(adb shell getprop sys.boot_completed 2>/dev/null) == 1 ]]; then
+                adb shell 'for name in window_animation_scale transition_animation_scale animator_duration_scale; do settings put global $name 0; done; svc power stayon true; wm dismiss-keyguard'
+                exec "$0" status
+            fi
+            kill -0 "$pid" 2>/dev/null || break
+            sleep .5
+        done
+        if kill -0 "$pid" 2>/dev/null; then echo 'Android did not start within 2 minutes' >&2; kill -- "-$pid"; fi
+        tail -40 "$log" >&2
+        exit 1 ;;
+esac
+if ! running; then echo 'Phone stopped; run phone start' >&2; exit 1; fi
+case $1 in
+    status) adb shell 'echo "Android $(getprop ro.build.version.release) (API $(getprop ro.build.version.sdk)), $(wm size)"' ;;
+    stop)
+        pid=$(pgrep -f "^$emulator/.* -port 5554")
+        adb emu kill
+        while kill -0 $pid 2>/dev/null; do sleep .1; done ;;
+    screenshot) adb exec-out screencap -p > "$2" ;;
+    tap|swipe) adb shell input "$@" ;;
+    type) adb shell input text "$(printf %q "$2")" ;;
+    key) adb shell input keyevent "$2" ;;
+    ui)
+        adb exec-out uiautomator dump /dev/tty | python3 -Ic '
+import re, sys
+import xml.etree.ElementTree as ET
+xml = sys.stdin.read()
+for node in ET.fromstring(xml[: xml.rindex(">") + 1]).iter("node"):
+    text = node.get("text") or node.get("content-desc")
+    if text:
+        left, top, right, bottom = map(int, re.findall(r"-?\d+", node.get("bounds")))
+        print((left + right) // 2, (top + bottom) // 2, text)
+' ;;
+    *) echo 'See phone --help' >&2; exit 2 ;;
+esac
