@@ -17,11 +17,12 @@ import { createAutoGate, REVIEWER } from "./reviewer.ts";
 import { registerSubagents } from "./subagents.ts";
 import { importClipboardFiles } from "./clipboard.ts";
 import { createIdlePool } from "./idle.mjs";
-import { boot, direnvBlocked, reserveDisk, versionMismatch } from "./machine.ts";
+import { boot, direnvBlocked, reclaimCache, reserveDisk, versionMismatch } from "./machine.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { type Api, type AssistantMessageEventStream, getCurrentSystemPrompt, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
 import {
+	type BashOperations,
 	createBashTool,
 	createEditTool,
 	createFindTool,
@@ -65,6 +66,38 @@ export default function (pi: ExtensionAPI) {
 	let vm: VM | undefined;
 	let vmStarting: Promise<VM> | undefined;
 	let storage: ReturnType<typeof reserveDisk> | undefined;
+
+	// All tabs share the VM. A low-level run can restart before its session settles.
+	const active = new Set<object>();
+	let reclaimTimer: ReturnType<typeof setTimeout> | undefined;
+	function cancelReclaim() {
+		clearTimeout(reclaimTimer);
+		reclaimTimer = undefined;
+	}
+	function begin(owner: object) {
+		cancelReclaim();
+		active.add(owner);
+	}
+	function finish(owner: object) {
+		if (active.delete(owner) && !active.size && vm) scheduleReclaim(vm);
+	}
+	function scheduleReclaim(guest: VM) {
+		const timer = setTimeout(async () => {
+			try {
+				const result = await reclaimCache(guest);
+				if (timer === reclaimTimer && result === "busy") scheduleReclaim(guest);
+			} catch (error) {
+				if (timer === reclaimTimer) mainContext.ui.notify(`VM cache reclaim failed: ${error}`, "warning");
+			}
+		}, 5 * 60_000);
+		reclaimTimer = timer.unref();
+	}
+	function watchActivity(session: ExtensionAPI) {
+		session.on("agent_start", () => begin(session));
+		session.on("agent_settled", () => finish(session));
+		session.on("session_shutdown", () => finish(session));
+	}
+	watchActivity(pi);
 
 	function showVmStatus(ctx?: ExtensionContext): void {
 		if (!ctx) return;
@@ -188,6 +221,7 @@ export default function (pi: ExtensionAPI) {
 		await closeConversations();
 		await Promise.all([...mains.values()].map((main) => main.reset()));
 		const active = vm ?? (await vmStarting);
+		cancelReclaim();
 		vm = undefined;
 		if (!active) return;
 		try {
@@ -231,8 +265,9 @@ export default function (pi: ExtensionAPI) {
 
 	// Child sessions stay in this guest even with the parent's /vm off switch.
 	const guestSession = (guest: VM) => (child: ExtensionAPI) => {
+		watchActivity(child);
 		child.on("input", (event, ctx) => importPastedFiles(event, ctx, async () => guest));
-		child.on("user_bash", () => guestOptions(guest, localCwd).bash);
+		child.on("user_bash", () => userBash(guest));
 	};
 	const closeConversations = registerSubagents(pi, {
 		pi: {
@@ -515,7 +550,7 @@ except DDGSException as error:
 				await ctx.ui.custom<void>(async (tui, _theme, _kb, done) => {
 					tui.stop();
 					try {
-						await activeVm.shell({ cwd: GUEST_WORKSPACE, command: ["/bin/bash", "-il"] });
+						await duringShell(() => activeVm.shell({ cwd: GUEST_WORKSPACE, command: ["/bin/bash", "-il"] }));
 					} finally {
 						tui.start();
 						tui.requestRender(true);
@@ -562,9 +597,23 @@ except DDGSException as error:
 	route(createFindTool(localCwd), (guest) => createFindTool(GUEST_WORKSPACE, guestOptions(guest, localCwd).find));
 	route(createGrepTool(localCwd), (guest) => guestGrepTool(guest, localCwd));
 
+	async function duringShell<T>(run: () => Promise<T>) {
+		begin(run);
+		try {
+			return await run();
+		} finally {
+			finish(run);
+		}
+	}
+
+	function userBash(guest: VM): { operations: BashOperations } {
+		const { operations } = guestOptions(guest, localCwd).bash;
+		return { operations: { exec: (...args) => duringShell(() => operations.exec(...args)) } };
+	}
+
 	pi.on("user_bash", async (_event, ctx) => {
 		if (mode === "off") return;
-		return guestOptions(await ensureVm(ctx), localCwd).bash;
+		return userBash(await ensureVm(ctx));
 	});
 
 	function sandboxPrompt(): string {

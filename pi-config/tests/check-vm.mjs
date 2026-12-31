@@ -14,7 +14,7 @@ process.env.XDG_CACHE_HOME = root;
 process.env.XDG_DATA_HOME = path.join(root, 'data'); // The host's direnv approvals.
 process.env.GIT_CONFIG_GLOBAL = path.join(root, 'gitconfig');
 fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[user]\n\tname = Test O\'Name\n\temail = test@example.com\n');
-const { boot, direnvBlocked, reserveDisk } = await import('../extensions/gondolin/machine.ts');
+const { boot, direnvBlocked, reclaimCache, reserveDisk } = await import('../extensions/gondolin/machine.ts');
 const { agentDisks, buildAgentDisks } = await import('../extensions/gondolin/agent-disks.ts');
 
 const project = path.join(root, 'project');
@@ -42,6 +42,17 @@ async function session(...commands) {
       '/opt/claude': new ReadonlyProvider(new RealFSProvider(agents.claude)),
     }, undefined, agentDisks(agents));
     try {
+      if (blocked === undefined) {
+        const reclaimed = async () => Number((await vm.exec(['awk', '$1 == "pgsteal_proactive" { print $2 }', '/proc/vmstat'])).stdout);
+        const cache = await vm.exec('dd if=/dev/zero of=/tmp/cache-test bs=1M count=64 conv=fsync');
+        assert.equal(cache.exitCode, 0, cache.stderr);
+        const before = await reclaimed();
+        for (let i = 0; await reclaimCache(vm) === 'busy'; i++) {
+          assert.ok(i < 120, 'the guest did not become idle');
+          await setTimeout(1000);
+        }
+        assert.ok(await reclaimed() > before, 'the guest did not reclaim any cache');
+      }
       blocked = await direnvBlocked(vm);
       await vm.fs.writeFile('/tmp/owned', 'test');
       let output;
@@ -61,6 +72,7 @@ async function session(...commands) {
 
 try {
   const output = await session(`
+    test "$(cat /sys/module/page_reporting/parameters/page_reporting_order)" = 2
     test "$XDG_CACHE_HOME" = /cache
     test "$(id -un)" = pi
     test "$(stat -c %u /tmp/owned)" = "$(id -u)"

@@ -108,6 +108,26 @@ export async function direnvBlocked(vm: VM): Promise<boolean> {
 	return result.stdout !== "" && !isApproved(result.stdout);
 }
 
+/** Request the size of the inactive file cache once. Defer if background work keeps the guest busy. */
+export async function reclaimCache(vm: VM): Promise<"busy" | "done"> {
+	const result = await vm.exec(["/usr/bin/sudo", "-n", "/usr/bin/python3", "-I", "-c", `
+import os
+if os.getloadavg()[0] >= 0.25:
+    print("busy")
+else:
+    with open("/proc/meminfo") as info:
+        kb = next(int(line.split()[1]) for line in info if line.startswith("Inactive(file):"))
+    if kb:
+        try:
+            with open("/sys/devices/system/node/node0/reclaim", "w") as reclaim:
+                reclaim.write(f"{kb}K")
+        except BlockingIOError:
+            pass  # EAGAIN means the kernel reclaimed less than requested.
+`], { signal: AbortSignal.timeout(30_000) });
+	if (result.exitCode !== 0) throw new Error(result.stderr || `Guest reclaim exited with ${result.exitCode}`);
+	return result.stdout.trim() === "busy" ? "busy" : "done";
+}
+
 // Nix ignores store files that its database does not list. A running host keeps
 // changing its database, so the guest gets a copy.
 function copyNixDatabase(): Buffer {
@@ -173,6 +193,8 @@ async function initialize(vm: VM, packages: Buffer, gitIdentity: string[], appro
 				adduser -SH -G nixbld nixbld$n
 				addgroup nixbld$n nixbld
 			done
+			# After a build, free memory can be fragmented. Report blocks as small as 16 KiB (four pages).
+			echo 2 > /sys/module/page_reporting/parameters/page_reporting_order
 			export NIX_SSL_CERT_FILE=/run/gondolin/ca-certificates.crt
 			unset NIX_REMOTE
 			rm -f /nix/var/nix/daemon-socket/socket

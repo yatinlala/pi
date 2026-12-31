@@ -1,5 +1,5 @@
 // Run with bun test pi-config/tests/index.test.mjs after building pi-coding-agent. The VM is replaced by a stand-in.
-import { afterAll, mock, spyOn, test } from "bun:test";
+import { afterAll, jest, mock, spyOn, test } from "bun:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
@@ -94,9 +94,11 @@ const vm = {
 		};
 	},
 };
+const reclaimCache = mock(async () => "done");
 const extension = resolve(import.meta.dirname, "../extensions/gondolin");
 mock.module(join(extension, "machine.ts"), () => ({
 	boot: async () => vm,
+	reclaimCache,
 	direnvBlocked: async () => blocked,
 	reserveDisk: () => ({ disk: "", release() {} }),
 	versionMismatch: async () => undefined,
@@ -394,7 +396,7 @@ test("a mode chosen during a turn applies after the current step, and a Pi model
 	}
 });
 
-test("standard tools run in the guest until /vm off", async () => {
+function setupExtension() {
 	const tools = {};
 	const handlers = {};
 	let vmCommand;
@@ -409,6 +411,46 @@ test("standard tools run in the guest until /vm off", async () => {
 		appendEntry() {},
 		registerShortcut() {},
 	});
+	return { handlers, tools, vmCommand };
+}
+
+test("reclaim once after five idle minutes, defer background work and cancel on activity or VM reset", async () => {
+	const { handlers, vmCommand } = setupExtension();
+	const ctx = { isIdle: () => true, ui };
+	await vmCommand("on", ctx);
+	const emit = async (name) => {
+		for (const handler of handlers[name]) await handler({}, ctx);
+	};
+	const delay = 5 * 60_000;
+	jest.useFakeTimers();
+	try {
+		await emit("agent_start");
+		await emit("agent_settled");
+		jest.advanceTimersByTime(delay - 1);
+		await emit("agent_start");
+		jest.advanceTimersByTime(delay);
+		assert.equal(reclaimCache.mock.calls.length, 0);
+		await emit("agent_settled");
+		reclaimCache.mockResolvedValueOnce("busy");
+		jest.advanceTimersByTime(delay);
+		await Promise.resolve();
+		assert.deepEqual(reclaimCache.mock.calls, [[vm]]);
+		jest.advanceTimersByTime(delay);
+		await Promise.resolve();
+		jest.advanceTimersByTime(delay);
+		assert.equal(reclaimCache.mock.calls.length, 2);
+		await emit("agent_start");
+		await emit("agent_settled");
+		await vmCommand("reset", ctx);
+		jest.advanceTimersByTime(delay);
+		assert.equal(reclaimCache.mock.calls.length, 2);
+	} finally {
+		jest.useRealTimers();
+	}
+});
+
+test("standard tools run in the guest until /vm off", async () => {
+	const { handlers, tools, vmCommand } = setupExtension();
 	const ctx = { isIdle: () => true, ui };
 	const run = async (name, args) => (await tools[name].execute("id", args, undefined, undefined, ctx)).content[0].text;
 	for (const name of ["read", "write", "edit", "bash", "ls", "find", "grep"]) assert.ok(tools[name], name);

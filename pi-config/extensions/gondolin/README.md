@@ -288,3 +288,8 @@ desktop stop
 ```
 
 Use Read on the PNG. Coordinates are logical, screenshots are physical pixels.
+
+The guest reports free blocks as small as 16 KiB to the host, even during a build.
+After all agents and user shells have been idle for five minutes, Pi asks Linux once to reclaim the size of the
+inactive file cache. If the guest's one-minute load average is at least 0.25, Pi checks again five minutes later.
+New work cancels the pending check.
