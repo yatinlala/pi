@@ -1,4 +1,4 @@
-// Show in the footer how much of the current model's subscription is used, for example "Usage: 5h 12% week 40%".
+// Show in the footer how much of the current model's subscription is used, for example "Used: 5h 12% week 40%".
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { agyLimits } from "./gondolin/agy.ts";
 
@@ -17,7 +17,7 @@ export default function (pi: ExtensionAPI) {
 			const text = `${seconds === WEEK ? "week" : `${seconds / 3600}h`} ${Math.round(used)}%`;
 			return theme.fg(used > 80 ? "muted" : "dim", text);
 		});
-		context.ui.setStatus("usage", parts.length ? [theme.fg("dim", "Usage:"), ...parts].join(" ") : undefined);
+		context.ui.setStatus("usage", parts.length ? [theme.fg("dim", "Used:"), ...parts].join(" ") : undefined);
 	}
 
 	async function refresh(ctx: ExtensionContext) {
@@ -35,7 +35,8 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", update);
 	pi.on("model_select", update);
-	pi.on("agent_settled", update);
+	// A run can take hours, so waiting for it to settle would leave the footer out of date.
+	pi.on("turn_end", update);
 	pi.on("session_shutdown", () => {
 		context = undefined;
 	});

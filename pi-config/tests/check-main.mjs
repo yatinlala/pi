@@ -108,7 +108,7 @@ try {
 		console.log((await see(/<new opus rules=True seen=first last=first starts=1 warm=True>/)).replace(/\n\s*\n+/g, "\n"));
 		type("second");
 		await see(/<new opus rules=True seen= last=second starts=1 warm=True>/);
-		await see(/VM: on Usage: 5h 12% week 40%/);
+		await see(/VM: on Used: 5h 12% week 40%/);
 		console.log("PASS: Claude is the default model, keeps its conversation, gets the project rules and shows its usage");
 
 		await switchTo("mock/local");
