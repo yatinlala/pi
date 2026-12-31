@@ -466,10 +466,6 @@ export default function (pi: ExtensionAPI) {
 		if (!stat.isFile() || (stat.mode & 0o077) || stat.uid !== process.getuid!()) {
 			throw new Error("Claude token must be a private regular file owned by the host user.");
 		}
-		const realFile = fs.realpathSync(file);
-		if ([localCwd, piSource, configSource, "/nix/store"].some((root) => isInsideHostPath(root, realFile))) {
-			throw new Error("The Claude token file must be outside all guest mounts.");
-		}
 		const token = fs.readFileSync(file, "utf8").trim();
 		if (!/^sk-ant-oat\S+$/.test(token)) throw new Error("Expected a single Claude setup-token OAuth token.");
 		return token;
