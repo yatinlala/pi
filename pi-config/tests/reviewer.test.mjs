@@ -92,6 +92,8 @@ test("the user decides when the reviewer asks, is unclear or fails", async () =>
 	const ran = join(outside, "ran");
 	for (const [reply, reason] of [
 		[async () => refuse("Deletes data."), /^Reviewer: Deletes data\./],
+		[async () => refuse(""), /^Reviewer: No verdict: the reviewer omitted the reason/],
+		[async () => [{ allow: true, reason: " " }], /^Reviewer: No verdict: the reviewer omitted the reason/],
 		[async () => [...allow, ...allow], /^Reviewer: No verdict: the reviewer gave 2 verdicts/],
 		[async () => [], /^Reviewer: No verdict: the reviewer stopped: stop/],
 		[async () => [{ reason: "Fine." }], /^Reviewer: No verdict: Validation failed/],
